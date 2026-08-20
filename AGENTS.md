@@ -33,7 +33,7 @@ Use Conventional Commits with a short imperative summary: `<type>[optional scope
 
 ### Issue tracker
 
-Issues and specs are tracked as local Markdown files under `.scratch/`. See `docs/agents/issue-tracker.md`.
+Issues and specs are tracked in GitHub Issues. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
