@@ -901,7 +901,8 @@ void Controller::tick(const Observation& observation) {
       reason = "SOFT_LIMIT";
     } else if (observation.controlDeadlineMissed) {
       reason = "CONTROL_DEADLINE";
-    } else {
+    } else if (state_ != State::AligningCommissioningOnly &&
+               state_ != State::AligningConfigured) {
       reason = currentFaultReason(observation);
     }
     if (handleSafetyFault(reason, observation, activeBefore)) return;

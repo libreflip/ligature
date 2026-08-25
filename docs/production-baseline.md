@@ -19,8 +19,8 @@ can change, the assembled lift axis still needs:
   unset in the commissioned configuration);
 - the accepted assembled-axis distance conversion, bottom limit, tuning,
   homing, touchdown, and press-level values;
-- device validation of the cooperative `M40` alignment sequence and its
-  current cutoff during every phase;
+- device validation of the cooperative `M40` alignment sequence under its
+  fixed alignment-voltage ceiling;
 - confirmation of the compiled electrical zero, current-sense mapping and
   gain signs on the assembled controller;
 - acceptance of the direct Hall-feedback request at every commissioned
@@ -30,13 +30,16 @@ can change, the assembled lift axis still needs:
   homing, touchdown, hold, stop latency, serial scheduling, and capture timing.
 
 The source now includes cooperative Hall/electrical/current-sense alignment,
-immediate current/ADC-clipping and control-deadline fault observations, a
-bounded read/tuning/limits/monitoring Studio adapter, signed Studio targets in
-`READY`, position-settle deadband behavior, and complete capture fields. The
-single commissioned configuration now owns the pins, electrical calibration,
+control-deadline fault observations, a bounded Studio adapter, signed Studio
+targets in `READY`, position-settle deadband behavior, and complete capture
+fields. Alignment uses its fixed voltage ceiling and ignores live current
+limit, clipping, and feedback-validity faults while active. Its settled
+current-sense samples must still yield a valid channel and polarity mapping.
+Normal operation retains immediate current and ADC-clipping faults. The single
+commissioned configuration owns the pins, electrical calibration,
 current-sense mapping and gains, tuning profile, and motion limits. The
-conservative immediate current-fault rule and direct Hall-feedback speed request
-are the accepted issue #21 policies. Existing Hall, smoke-test, and geared-motor
+normal-operation current-fault rule and direct Hall-feedback speed request are
+the accepted issue #21 policies. Existing Hall, smoke-test, and geared-motor
 evidence still does not validate the assembled lift axis.
 
 ## Offline conformance

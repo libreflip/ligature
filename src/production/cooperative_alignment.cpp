@@ -27,13 +27,11 @@ bool due(const uint32_t nowMs, const uint32_t deadlineMs) {
 
 CooperativeAlignment::CooperativeAlignment(
     BLDCMotor& motor, FixedHallSensor& hall,
-    InlineCurrentSense& currentSense, const float voltageLimitV,
-    const float currentLimitA)
+    InlineCurrentSense& currentSense, const float voltageLimitV)
     : motor_(motor),
       hall_(hall),
       currentSense_(currentSense),
       voltageLimitV_(voltageLimitV),
-      currentLimitA_(currentLimitA),
       progress_(Progress::Idle),
       phase_(Phase::ForwardSweep),
       step_(0),
@@ -60,8 +58,7 @@ CooperativeAlignment::CooperativeAlignment(
       currentSampleCount_(0U) {}
 
 bool CooperativeAlignment::start(const uint32_t nowMs) {
-  if (active() || !isfinite(voltageLimitV_) || voltageLimitV_ <= 0.0F ||
-      !isfinite(currentLimitA_) || currentLimitA_ <= 0.0F) {
+  if (active() || !isfinite(voltageLimitV_) || voltageLimitV_ <= 0.0F) {
     failurePhase_ = "START";
     failureDetail_ = "INVALID_LIMIT";
     return false;
@@ -102,14 +99,6 @@ CooperativeAlignment::Progress CooperativeAlignment::service(
     const uint32_t nowMs) {
   if (!active()) return progress_;
   sampleCurrent();
-  if (!currentFinite_) {
-    fail("NONFINITE_CURRENT");
-    return progress_;
-  }
-  if (observedCurrentA_ > currentLimitA_) {
-    fail("CURRENT_LIMIT");
-    return progress_;
-  }
   if (!due(nowMs, nextStepMs_)) return progress_;
 
   switch (phase_) {
@@ -311,6 +300,11 @@ bool CooperativeAlignment::collectCurrentSample() {
 }
 
 bool CooperativeAlignment::alignCurrentPhaseA() {
+  if (!isfinite(currentAverage_.a) || !isfinite(currentAverage_.b) ||
+      !isfinite(currentAverage_.c)) {
+    failureDetail_ = "CURRENT_NONFINITE";
+    return false;
+  }
   const float magnitudes[] = {fabsf(currentAverage_.a),
                               fabsf(currentAverage_.b),
                               fabsf(currentAverage_.c)};
@@ -357,6 +351,11 @@ bool CooperativeAlignment::alignCurrentPhaseA() {
 }
 
 bool CooperativeAlignment::alignCurrentPhaseB() {
+  if (!isfinite(currentAverage_.a) || !isfinite(currentAverage_.b) ||
+      !isfinite(currentAverage_.c)) {
+    failureDetail_ = "CURRENT_NONFINITE";
+    return false;
+  }
   const float magnitudes[] = {fabsf(currentAverage_.a),
                               fabsf(currentAverage_.b),
                               fabsf(currentAverage_.c)};

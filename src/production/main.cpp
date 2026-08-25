@@ -35,8 +35,7 @@ InlineCurrentSense currentSense(
     config.hardware.currentA, config.hardware.currentB);
 Commander commander(Serial);
 CooperativeAlignment alignment(motor, hall, currentSense,
-                               config.electrical.alignmentVoltageV,
-                               config.maximumCurrentA);
+                               config.electrical.alignmentVoltageV);
 
 class SerialSink : public LineSink {
  public:

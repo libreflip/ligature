@@ -17,8 +17,7 @@ class CooperativeAlignment {
   };
 
   CooperativeAlignment(BLDCMotor& motor, FixedHallSensor& hall,
-                       InlineCurrentSense& currentSense, float voltageLimitV,
-                       float currentLimitA);
+                       InlineCurrentSense& currentSense, float voltageLimitV);
 
   bool start(uint32_t nowMs);
   Progress service(uint32_t nowMs);
@@ -58,7 +57,6 @@ class CooperativeAlignment {
   FixedHallSensor& hall_;
   InlineCurrentSense& currentSense_;
   float voltageLimitV_;
-  float currentLimitA_;
   Progress progress_;
   Phase phase_;
   int16_t step_;

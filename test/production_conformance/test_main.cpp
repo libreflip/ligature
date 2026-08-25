@@ -556,6 +556,27 @@ int main() {
       !expect(invalidOutput.lastContains("CONFIG_INVALID"),
               "invalid configuration cannot arm")) return 1;
 
+  RecordingSink alignmentCurrentOutput;
+  ligature::Controller alignmentCurrentController(invalid,
+                                                   alignmentCurrentOutput);
+  alignmentCurrentController.reset(observation(0), true);
+  send(alignmentCurrentController, "M40", observation(1));
+  alignmentCurrentController.tick(observation(2, 0.0F, 0.0F, 3.5F));
+  ligature::Observation clippedAlignmentCurrent =
+      observation(3, 0.0F, 0.0F, 0.0F);
+  clippedAlignmentCurrent.currentAdcClipped = true;
+  alignmentCurrentController.tick(clippedAlignmentCurrent);
+  ligature::Observation invalidAlignmentCurrent = observation(4);
+  invalidAlignmentCurrent.qCurrentA = NAN;
+  invalidAlignmentCurrent.currentFinite = false;
+  alignmentCurrentController.tick(invalidAlignmentCurrent);
+  if (!expect(alignmentCurrentController.state() ==
+                  ligature::State::AligningCommissioningOnly,
+              "alignment ignores clipped and invalid live current feedback") ||
+      !expect(alignmentCurrentOutput.countContains("fault CURRENT_") == 0U,
+              "alignment current observations do not raise safety faults"))
+    return 1;
+
   RecordingSink unsafeSpeedOutput;
   ligature::CommissionedConfig unsafeSpeed = validConfig();
   unsafeSpeed.fastSpeedMmS = unsafeSpeed.maximumSpeedMmS + 1.0F;
