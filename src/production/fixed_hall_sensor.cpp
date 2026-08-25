@@ -21,6 +21,7 @@ void FixedHallSensor::init() {
   electricSector_ = sectorForState(hallState_);
   electricRotations_ = 0;
   pulsePeriodUs_ = 0U;
+  transitionCount_ = 0U;
   pulseTimestampUs_ = micros();
   sequenceValid_ = electricSector_ >= 0;
 }
@@ -65,6 +66,7 @@ void FixedHallSensor::updateState() {
     sequenceValid_ = false;
     return;
   }
+  transitionCount_ = transitionCount_ + 1U;
 
   const Direction newDirection = delta == 1U ? Direction::CW : Direction::CCW;
   if (oldSector == 5 && newSector == 0) ++electricRotations_;
@@ -77,6 +79,13 @@ void FixedHallSensor::updateState() {
   pulseTimestampUs_ = now;
   direction = newDirection;
   oldDirection_ = newDirection;
+}
+
+uint32_t FixedHallSensor::transitionCount() const {
+  noInterrupts();
+  const uint32_t count = transitionCount_;
+  interrupts();
+  return count;
 }
 
 void FixedHallSensor::update() {

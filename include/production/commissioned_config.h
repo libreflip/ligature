@@ -9,7 +9,40 @@ namespace ligature {
 // the supervised commissioning procedure. Geared-motor tuning evidence is not
 // an assembled lift-axis commissioned configuration.
 constexpr CommissionedConfig kCommissionedConfig = {
-    false,   // commissioned
+    false,  // commissioned
+    {// hardware
+     32, 33, 25,     // unused Motor 0 PWM A/B/C
+     26, 27, 14,     // lift Motor 1 PWM A/B/C
+     23, 5, 13,      // Hall A/B/C
+     35, 34, -1,     // current-sense A/B/C
+     -1, true},      // endstop pin and active-low polarity (unset)
+    {// electrical calibration
+     4,              // polePairs
+     24.0F,          // supplyVoltageV
+     0.01F,          // shuntOhms
+     50.0F,          // amplifierGain
+     1.5F,           // alignmentVoltageV
+     5.235988F,      // electricalZero (geared-motor candidate only)
+     -1,             // sensorDirection (-1 CCW, +1 CW)
+     2.0F, 2.0F, 0.0F},  // current gains A/B/C
+    {// tuning profile (geared-motor candidates only)
+     0.545F,         // phaseResistanceOhms
+     0.000265F,      // phaseInductanceH
+     0.000210F,      // dAxisInductanceH
+     0.000265F,      // qAxisInductanceH
+     0.166504F,      // currentQProportional
+     342.434F,       // currentQIntegral
+     0.131947F,      // currentDProportional
+     342.434F,       // currentDIntegral
+     10000.0F,       // currentOutputRamp
+     0.000318F,      // currentFilterSeconds
+     0.03F,          // velocityProportional
+     0.05F,          // velocityIntegral
+     0.0F,           // velocityDerivative
+     30.0F,          // velocityOutputRamp
+     0.02F,          // velocityFilterSeconds
+     10.0F,          // angleProportional
+     100.0F},        // angleOutputRamp
     0.0F,    // millimetresPerRadian
     -200.0F, // bottomLimitMm (placeholder; never used while uncommissioned)
     -2.0F,   // topLimitMm

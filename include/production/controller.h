@@ -8,8 +8,61 @@ namespace ligature {
 constexpr size_t kMaximumProductionLine = 96U;
 constexpr size_t kMaximumResponseLine = 192U;
 
+struct HardwareConfig {
+  uint8_t unusedPwmA;
+  uint8_t unusedPwmB;
+  uint8_t unusedPwmC;
+  uint8_t motorPwmA;
+  uint8_t motorPwmB;
+  uint8_t motorPwmC;
+  uint8_t hallA;
+  uint8_t hallB;
+  uint8_t hallC;
+  int currentA;
+  int currentB;
+  int currentC;
+  int8_t endstopPin;
+  bool endstopActiveLow;
+};
+
+struct ElectricalConfig {
+  uint8_t polePairs;
+  float supplyVoltageV;
+  float shuntOhms;
+  float amplifierGain;
+  float alignmentVoltageV;
+  float electricalZero;
+  int8_t sensorDirection;
+  float currentGainA;
+  float currentGainB;
+  float currentGainC;
+};
+
+struct TuningConfig {
+  float phaseResistanceOhms;
+  float phaseInductanceH;
+  float dAxisInductanceH;
+  float qAxisInductanceH;
+  float currentQProportional;
+  float currentQIntegral;
+  float currentDProportional;
+  float currentDIntegral;
+  float currentOutputRamp;
+  float currentFilterSeconds;
+  float velocityProportional;
+  float velocityIntegral;
+  float velocityDerivative;
+  float velocityOutputRamp;
+  float velocityFilterSeconds;
+  float angleProportional;
+  float angleOutputRamp;
+};
+
 struct CommissionedConfig {
   bool commissioned;
+  HardwareConfig hardware;
+  ElectricalConfig electrical;
+  TuningConfig tuning;
   float millimetresPerRadian;
   float bottomLimitMm;
   float topLimitMm;
@@ -48,6 +101,7 @@ struct Observation {
   bool currentAdcClipped;
   bool controlDeadlineMissed;
   float requestedQCurrentA;
+  uint32_t hallTransitions;
 };
 
 enum class DriveMode : uint8_t {
@@ -223,7 +277,9 @@ class Controller {
   uint32_t deadlineMs_;
   uint32_t lastProgressMs_;
   uint32_t settleStartedMs_;
+  uint32_t limitingStartedMs_;
   uint32_t saturationStartedMs_;
+  uint32_t settleHallTransitions_;
   bool touchdownContactDetected_;
   bool runtimeModified_;
   uint32_t heartbeatIntervalMs_;

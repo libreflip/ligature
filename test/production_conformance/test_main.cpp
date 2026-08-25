@@ -32,7 +32,13 @@ class RecordingSink : public ligature::LineSink {
 
 ligature::CommissionedConfig validConfig() {
   return {
-      true, 1.0F, -100.0F, -2.0F, 0.2F, 20.0F, 5.0F, 10.0F, 3.0F,
+      true,
+      {32, 33, 25, 26, 27, 14, 23, 5, 13, 35, 34, -1, 4, true},
+      {4, 24.0F, 0.01F, 50.0F, 1.5F, 5.2F, -1, 2.0F, 2.0F, 0.0F},
+      {0.5F, 0.0002F, 0.0002F, 0.0002F, 0.1F, 100.0F, 0.1F,
+       100.0F, 10000.0F, 0.001F, 0.1F, 0.1F, 0.0F, 30.0F, 0.02F,
+       10.0F, 100.0F},
+      1.0F, -100.0F, -2.0F, 0.2F, 20.0F, 5.0F, 10.0F, 3.0F,
       1.5F, 2.9F, 3.0F, 24.0F, 50.0F, 60.0F, 2000U, 0.1F, 0.05F, 0.2F,
       0.1F, 0.1F, 0.05F, 1.5F, 50.0F,
   };
@@ -44,7 +50,7 @@ ligature::Observation observation(uint32_t now, float angle = 0.0F,
                                   bool endstop = false,
                                   float requestedCurrent = 0.0F) {
   return {now, angle, velocity, current, 0.0F, 1, endstop, true, true, false,
-          false, requestedCurrent};
+          false, requestedCurrent, 0U};
 }
 
 void send(ligature::Controller& controller, const char* line,
@@ -148,8 +154,14 @@ int main() {
   const size_t terminalsBeforeTravel = output.countContains("done G1") +
                                        output.countContains("error G1");
   send(controller, "G1 Z-10 F300", observation(231, -8.0F));
-  controller.tick(observation(240, -10.0F, 0.0F, 1.5F));
-  controller.tick(observation(500, -10.0F, 0.0F, 1.5F));
+  controller.tick(observation(240, -13.5F, 0.0F, 0.1F));
+  ligature::Observation settlingTravel =
+      observation(250, -13.5F, 0.0F, 0.1F);
+  settlingTravel.hallState = 2;
+  settlingTravel.hallTransitions = 1U;
+  controller.tick(settlingTravel);
+  settlingTravel.nowMs = 310;
+  controller.tick(settlingTravel);
   const size_t terminalsAfterTravel = output.countContains("done G1") +
                                       output.countContains("error G1");
   if (!expect(terminalsAfterTravel == terminalsBeforeTravel + 1U,
@@ -264,6 +276,26 @@ int main() {
       !expect(moveDeadlineOutput.lastContains(
                   "error G1 REASON:MOVE_FAILED"),
               "travel deadline emits one terminal failure"))
+    return 1;
+
+  RecordingSink obstructionOutput;
+  ligature::Controller obstructionController(config, obstructionOutput);
+  obstructionController.reset(observation(0), true);
+  if (!expect(makeReady(obstructionController, 10U),
+              "obstruction test reaches ready"))
+    return 1;
+  send(obstructionController, "G1 Z-10", observation(20, -0.5F));
+  obstructionController.tick(
+      observation(150, -0.5F, 0.0F, 0.2F, false, 1.5F));
+  if (!expect(obstructionController.state() == ligature::State::Moving,
+              "one current-limit observation does not fail travel"))
+    return 1;
+  obstructionController.tick(
+      observation(360, -0.5F, 0.0F, 0.2F, false, 1.5F));
+  if (!expect(obstructionController.state() == ligature::State::IdleTrusted,
+              "sustained limiting without Hall progress fails travel") ||
+      !expect(obstructionOutput.lastContains("error G1 REASON:MOVE_FAILED"),
+              "obstruction emits the travel terminal failure"))
     return 1;
 
   RecordingSink touchdownLimitOutput;
@@ -407,7 +439,11 @@ int main() {
       !expect(ligature::evaluateStudioLine(
                   "M-10.0", 6U, ligature::State::IdleTrusted, config)
                       .action == ligature::StudioAction::Reject,
-              "Studio targets cannot move while disarmed"))
+              "Studio targets cannot move while disarmed") ||
+      !expect(ligature::evaluateStudioLine(
+                  "MQP0.2", 6U, ligature::State::Holding, config)
+                      .runtimeModified,
+              "bounded Studio writes remain available while holding"))
     return 1;
 
   RecordingSink studioTargetOutput;
@@ -422,6 +458,12 @@ int main() {
       !expect(!studioTargetController.updateStudioTarget(10.0F),
               "Studio target outside soft limits is rejected"))
     return 1;
+  studioTargetController.tick(observation(30, -100.0F));
+  if (!expect(studioTargetController.state() == ligature::State::FaultTrusted,
+              "Studio target motion faults on an actual soft-limit excursion") ||
+      !expect(studioTargetOutput.lastContains("fault SOFT_LIMIT"),
+              "Studio soft-limit monitoring emits an unsolicited fault"))
+    return 1;
 
   RecordingSink runtimeLimitOutput;
   ligature::Controller runtimeLimitController(config, runtimeLimitOutput);
@@ -432,6 +474,10 @@ int main() {
   send(runtimeLimitController, "M3", observation(1));
   if (!expect(runtimeLimitController.driveRequest().currentLimitA == 1.2F,
               "production arming uses the volatile current limit"))
+    return 1;
+  if (!expect(runtimeLimitController.updateRuntimeCurrentLimit(1.0F) &&
+                  runtimeLimitController.driveRequest().currentLimitA == 1.0F,
+              "active hold applies a bounded current-limit write atomically"))
     return 1;
   send(runtimeLimitController, "?", observation(2));
   if (!expect(runtimeLimitOutput.lastContains("RUNTIME_MODIFIED:1"),
@@ -461,6 +507,17 @@ int main() {
   if (!expect(unsafeSpeedController.state() ==
                   ligature::State::CommissioningOnly,
               "configured operating speeds cannot exceed their ceiling"))
+    return 1;
+
+  RecordingSink invalidCalibrationOutput;
+  ligature::CommissionedConfig invalidCalibration = validConfig();
+  invalidCalibration.electrical.sensorDirection = 0;
+  ligature::Controller invalidCalibrationController(invalidCalibration,
+                                                     invalidCalibrationOutput);
+  invalidCalibrationController.reset(observation(0), true);
+  if (!expect(invalidCalibrationController.state() ==
+                  ligature::State::CommissioningOnly,
+              "incomplete electrical calibration fails closed"))
     return 1;
 
   RecordingSink alignmentTimeoutOutput;

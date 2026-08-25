@@ -30,7 +30,8 @@ inline bool studioStateAllowsParameters(const State state) {
 
 inline bool studioStateAllowsWrites(const State state) {
   return state == State::CommissioningOnly || state == State::IdleUntrusted ||
-         state == State::IdleTrusted || state == State::Ready;
+         state == State::IdleTrusted || state == State::Ready ||
+         state == State::Holding;
 }
 
 inline bool parseStudioValue(const char* text, float& value) {

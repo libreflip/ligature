@@ -15,8 +15,8 @@ lift-axis motion yet**.
 boots `COMMISSIONING_ONLY`, keeps PWM off, and rejects `M3`. Before that marker
 can change, the assembled lift axis still needs:
 
-- a confirmed endstop GPIO and polarity (`LIGATURE_ENDSTOP_PIN` is currently
-  unset);
+- a confirmed endstop GPIO and polarity (`hardware.endstopPin` is currently
+  unset in the commissioned configuration);
 - the accepted assembled-axis distance conversion, bottom limit, tuning,
   homing, touchdown, and press-level values;
 - device validation of the cooperative `M40` alignment sequence and its
@@ -33,6 +33,8 @@ The source now includes cooperative Hall/electrical/current-sense alignment,
 immediate current/ADC-clipping and control-deadline fault observations, a
 bounded read/tuning/limits/monitoring Studio adapter, signed Studio targets in
 `READY`, position-settle deadband behavior, and complete capture fields. The
+single commissioned configuration now owns the pins, electrical calibration,
+current-sense mapping and gains, tuning profile, and motion limits. The
 conservative immediate current-fault rule and direct Hall-feedback speed request
 are the accepted issue #21 policies. Existing Hall, smoke-test, and geared-motor
 evidence still does not validate the assembled lift axis.

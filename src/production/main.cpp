@@ -20,43 +20,24 @@ using ligature::LineSink;
 using ligature::Observation;
 using ligature::StudioAction;
 
-constexpr uint8_t kMotor0PwmA = 32;
-constexpr uint8_t kMotor0PwmB = 33;
-constexpr uint8_t kMotor0PwmC = 25;
-constexpr uint8_t kMotor1PwmA = 26;
-constexpr uint8_t kMotor1PwmB = 27;
-constexpr uint8_t kMotor1PwmC = 14;
-constexpr uint8_t kMotor1CurrentA = 35;
-constexpr uint8_t kMotor1CurrentB = 34;
-constexpr uint8_t kHallPinA = 23;
-constexpr uint8_t kHallPinB = 5;
-constexpr uint8_t kHallPinC = 13;
-constexpr uint8_t kMotorPolePairs = 4;
-constexpr float kSupplyVoltage = 24.0F;
-constexpr float kNominalShuntOhms = 0.01F;
-constexpr float kNominalAmplifierGain = 50.0F;
-constexpr float kAlignmentVoltage = 1.5F;
 constexpr uint8_t kSerialBytesPerLoop = 8U;
 constexpr uint16_t kAdcClipMargin = 8U;
 
-#ifndef LIGATURE_ENDSTOP_PIN
-constexpr int8_t kEndstopPin = -1;
-#else
-constexpr int8_t kEndstopPin = LIGATURE_ENDSTOP_PIN;
-#endif
+const ligature::CommissionedConfig& config = ligature::kCommissionedConfig;
 
-// Candidate values from geared-motor commissioning. They do not make the
-// assembled lift-axis configuration commissioned; see commissioned_config.h.
-constexpr float kStoredElectricalZero = 5.235988F;
-
-BLDCDriver3PWM driver(kMotor1PwmA, kMotor1PwmB, kMotor1PwmC);
-BLDCMotor motor(kMotorPolePairs);
-FixedHallSensor hall(kHallPinA, kHallPinB, kHallPinC, kMotorPolePairs);
-InlineCurrentSense currentSense(kNominalShuntOhms, kNominalAmplifierGain,
-                                kMotor1CurrentA, kMotor1CurrentB);
+BLDCDriver3PWM driver(config.hardware.motorPwmA, config.hardware.motorPwmB,
+                      config.hardware.motorPwmC);
+BLDCMotor motor(config.electrical.polePairs);
+FixedHallSensor hall(config.hardware.hallA, config.hardware.hallB,
+                     config.hardware.hallC, config.electrical.polePairs);
+InlineCurrentSense currentSense(
+    config.electrical.shuntOhms, config.electrical.amplifierGain,
+    config.hardware.currentA, config.hardware.currentB,
+    config.hardware.currentC);
 Commander commander(Serial);
-CooperativeAlignment alignment(motor, hall, currentSense, kAlignmentVoltage,
-                               ligature::kCommissionedConfig.maximumCurrentA);
+CooperativeAlignment alignment(motor, hall, currentSense,
+                               config.electrical.alignmentVoltageV,
+                               config.maximumCurrentA);
 
 class SerialSink : public LineSink {
  public:
@@ -77,17 +58,23 @@ bool controlDeadlineMissed = false;
 
 bool currentAdcClipped() {
   if (!currentSenseInitialized) return false;
-  const uint16_t rawA = analogRead(kMotor1CurrentA);
-  const uint16_t rawB = analogRead(kMotor1CurrentB);
+  const uint16_t rawA = analogRead(config.hardware.currentA);
+  const uint16_t rawB = analogRead(config.hardware.currentB);
   constexpr uint16_t kAdcMaximum = 4095U;
   return rawA <= kAdcClipMargin || rawA >= kAdcMaximum - kAdcClipMargin ||
          rawB <= kAdcClipMargin || rawB >= kAdcMaximum - kAdcClipMargin;
 }
 
 void holdUnusedChannelLow() {
-  digitalWrite(kMotor0PwmA, LOW);
-  digitalWrite(kMotor0PwmB, LOW);
-  digitalWrite(kMotor0PwmC, LOW);
+  digitalWrite(config.hardware.unusedPwmA, LOW);
+  digitalWrite(config.hardware.unusedPwmB, LOW);
+  digitalWrite(config.hardware.unusedPwmC, LOW);
+}
+
+bool endstopActive() {
+  if (config.hardware.endstopPin < 0) return false;
+  const bool low = digitalRead(config.hardware.endstopPin) == LOW;
+  return config.hardware.endstopActiveLow ? low : !low;
 }
 
 void allPwmOff() {
@@ -113,7 +100,7 @@ Observation observe() {
       observedCurrent,
       motor.voltage.q,
       static_cast<int8_t>(hall.hallState()),
-      kEndstopPin >= 0 ? digitalRead(kEndstopPin) == LOW : false,
+      endstopActive(),
       hall.sequenceValid() && hall.electricSector() >= 0,
       alignment.active()
           ? alignment.currentFinite()
@@ -121,6 +108,7 @@ Observation observe() {
       currentAdcClipped(),
       controlDeadlineMissed,
       motor.current_sp,
+      hall.transitionCount(),
   };
 }
 
@@ -276,52 +264,64 @@ void configureMotor() {
   motor.linkSensor(&hall);
   motor.linkDriver(&driver);
   motor.linkCurrentSense(&currentSense);
-  motor.phase_resistance = 0.545F;
-  motor.phase_inductance = 0.000265F;
-  motor.axis_inductance = {0.000210F, 0.000265F};
-  motor.PID_current_q.P = 0.166504F;
-  motor.PID_current_q.I = 342.434F;
-  motor.PID_current_d.P = 0.131947F;
-  motor.PID_current_d.I = 342.434F;
-  motor.PID_current_q.output_ramp = 10000.0F;
-  motor.PID_current_d.output_ramp = 10000.0F;
-  motor.LPF_current_q.Tf = 0.000318F;
-  motor.LPF_current_d.Tf = 0.000318F;
-  motor.PID_velocity.P = 0.03F;
-  motor.PID_velocity.I = 0.05F;
-  motor.PID_velocity.D = 0.0F;
-  motor.PID_velocity.output_ramp = 30.0F;
-  motor.LPF_velocity.Tf = 0.02F;
-  motor.P_angle.P = 10.0F;
-  motor.P_angle.output_ramp = 100.0F;
+  motor.phase_resistance = config.tuning.phaseResistanceOhms;
+  motor.phase_inductance = config.tuning.phaseInductanceH;
+  motor.axis_inductance = {config.tuning.dAxisInductanceH,
+                           config.tuning.qAxisInductanceH};
+  motor.PID_current_q.P = config.tuning.currentQProportional;
+  motor.PID_current_q.I = config.tuning.currentQIntegral;
+  motor.PID_current_d.P = config.tuning.currentDProportional;
+  motor.PID_current_d.I = config.tuning.currentDIntegral;
+  motor.PID_current_q.output_ramp = config.tuning.currentOutputRamp;
+  motor.PID_current_d.output_ramp = config.tuning.currentOutputRamp;
+  motor.LPF_current_q.Tf = config.tuning.currentFilterSeconds;
+  motor.LPF_current_d.Tf = config.tuning.currentFilterSeconds;
+  motor.PID_velocity.P = config.tuning.velocityProportional;
+  motor.PID_velocity.I = config.tuning.velocityIntegral;
+  motor.PID_velocity.D = config.tuning.velocityDerivative;
+  motor.PID_velocity.output_ramp = config.tuning.velocityOutputRamp;
+  motor.LPF_velocity.Tf = config.tuning.velocityFilterSeconds;
+  motor.P_angle.P = config.tuning.angleProportional;
+  motor.P_angle.output_ramp = config.tuning.angleOutputRamp;
   motor.updateTorqueControlType(TorqueControlType::foc_current);
   motor.updateMotionControlType(MotionControlType::angle);
-  motor.updateVoltageLimit(ligature::kCommissionedConfig.voltageLimitV);
-  motor.updateCurrentLimit(ligature::kCommissionedConfig.currentLimitA);
-  motor.updateVelocityLimit(100.0F);
+  motor.updateVoltageLimit(config.voltageLimitV);
+  motor.updateCurrentLimit(config.currentLimitA);
+  motor.updateVelocityLimit(config.millimetresPerRadian > 0.0F
+                                ? config.maximumSpeedMmS /
+                                      config.millimetresPerRadian
+                                : 0.0F);
   motor.feed_forward_current = {0.0F, 0.0F};
   motor.feed_forward_voltage = {0.0F, 0.0F};
-  motor.sensor_direction = Direction::CCW;
-  motor.zero_electric_angle = kStoredElectricalZero;
+  motor.sensor_direction = config.electrical.sensorDirection > 0
+                               ? Direction::CW
+                               : Direction::CCW;
+  motor.zero_electric_angle = config.electrical.electricalZero;
+  currentSense.gain_a = config.electrical.currentGainA;
+  currentSense.gain_b = config.electrical.currentGainB;
+  currentSense.gain_c = config.electrical.currentGainC;
   currentSense.skip_align = true;
 }
 
 }  // namespace
 
 void setup() {
-  digitalWrite(kMotor0PwmA, LOW);
-  digitalWrite(kMotor0PwmB, LOW);
-  digitalWrite(kMotor0PwmC, LOW);
-  digitalWrite(kMotor1PwmA, LOW);
-  digitalWrite(kMotor1PwmB, LOW);
-  digitalWrite(kMotor1PwmC, LOW);
-  pinMode(kMotor0PwmA, OUTPUT);
-  pinMode(kMotor0PwmB, OUTPUT);
-  pinMode(kMotor0PwmC, OUTPUT);
-  pinMode(kMotor1PwmA, OUTPUT);
-  pinMode(kMotor1PwmB, OUTPUT);
-  pinMode(kMotor1PwmC, OUTPUT);
-  if (kEndstopPin >= 0) pinMode(kEndstopPin, INPUT_PULLUP);
+  digitalWrite(config.hardware.unusedPwmA, LOW);
+  digitalWrite(config.hardware.unusedPwmB, LOW);
+  digitalWrite(config.hardware.unusedPwmC, LOW);
+  digitalWrite(config.hardware.motorPwmA, LOW);
+  digitalWrite(config.hardware.motorPwmB, LOW);
+  digitalWrite(config.hardware.motorPwmC, LOW);
+  pinMode(config.hardware.unusedPwmA, OUTPUT);
+  pinMode(config.hardware.unusedPwmB, OUTPUT);
+  pinMode(config.hardware.unusedPwmC, OUTPUT);
+  pinMode(config.hardware.motorPwmA, OUTPUT);
+  pinMode(config.hardware.motorPwmB, OUTPUT);
+  pinMode(config.hardware.motorPwmC, OUTPUT);
+  if (config.hardware.endstopPin >= 0) {
+    pinMode(config.hardware.endstopPin,
+            config.hardware.endstopActiveLow ? INPUT_PULLUP : INPUT);
+  }
 
   hall.pullup = Pullup::USE_EXTERN;
   hall.init();
@@ -330,8 +330,8 @@ void setup() {
   Serial.begin(kSerialBaud);
   delay(100);
 
-  driver.voltage_power_supply = kSupplyVoltage;
-  driver.voltage_limit = ligature::kCommissionedConfig.maximumVoltageV;
+  driver.voltage_power_supply = config.electrical.supplyVoltageV;
+  driver.voltage_limit = config.maximumVoltageV;
   driverInitialized = driver.init();
   driver.disable();
   currentSense.linkDriver(&driver);
@@ -361,7 +361,7 @@ void setup() {
           : "IDLE",
       ligature::kCommissionedConfig.commissioned ? 1 : 0,
       driverInitialized ? 1 : 0, currentSenseInitialized ? 1 : 0,
-      kEndstopPin >= 0 ? 1 : 0);
+      config.hardware.endstopPin >= 0 ? 1 : 0);
 }
 
 void loop() {

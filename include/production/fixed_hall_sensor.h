@@ -24,6 +24,7 @@ class FixedHallSensor : public Sensor {
   bool sequenceValid() const { return sequenceValid_; }
   uint8_t hallState() const { return hallState_; }
   int8_t electricSector() const { return electricSector_; }
+  uint32_t transitionCount() const;
 
   Pullup pullup = Pullup::USE_EXTERN;
   Direction direction = Direction::CW;
@@ -42,6 +43,7 @@ class FixedHallSensor : public Sensor {
   volatile int32_t electricRotations_ = 0;
   volatile uint32_t pulseTimestampUs_ = 0U;
   volatile uint32_t pulsePeriodUs_ = 0U;
+  volatile uint32_t transitionCount_ = 0U;
   volatile bool sequenceValid_ = true;
   volatile int activeA_ = 0;
   volatile int activeB_ = 0;
