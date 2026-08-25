@@ -32,8 +32,7 @@ FixedHallSensor hall(config.hardware.hallA, config.hardware.hallB,
                      config.hardware.hallC, config.electrical.polePairs);
 InlineCurrentSense currentSense(
     config.electrical.shuntOhms, config.electrical.amplifierGain,
-    config.hardware.currentA, config.hardware.currentB,
-    config.hardware.currentC);
+    config.hardware.currentA, config.hardware.currentB);
 Commander commander(Serial);
 CooperativeAlignment alignment(motor, hall, currentSense,
                                config.electrical.alignmentVoltageV,
