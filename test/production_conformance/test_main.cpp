@@ -41,9 +41,10 @@ ligature::CommissionedConfig validConfig() {
 ligature::Observation observation(uint32_t now, float angle = 0.0F,
                                   float velocity = 0.0F,
                                   float current = 0.0F,
-                                  bool endstop = false) {
+                                  bool endstop = false,
+                                  float requestedCurrent = 0.0F) {
   return {now, angle, velocity, current, 0.0F, 1, endstop, true, true, false,
-          false};
+          false, requestedCurrent};
 }
 
 void send(ligature::Controller& controller, const char* line,
@@ -171,14 +172,14 @@ int main() {
               "heartbeat derives stable state and trust")) return 1;
 
   send(controller, "G30 P40", observation(760, -10.0F));
-  controller.tick(observation(900, -11.0F, -5.0F, 0.1F));
-  controller.tick(observation(1050, -11.0F, 0.0F, 0.6F));
+  controller.tick(observation(900, -11.0F, -5.0F, 0.1F, false, 0.6F));
+  controller.tick(observation(1050, -11.0F, 0.0F, 0.6F, false, 0.6F));
   if (!expect(controller.driveRequest().mode == ligature::DriveMode::Velocity,
               "one saturated sample cannot declare touchdown")) return 1;
-  controller.tick(observation(1060, -11.0F, 0.0F, 0.1F));
-  controller.tick(observation(1070, -11.0F, 0.0F, 0.6F));
-  controller.tick(observation(1180, -11.0F, 0.0F, 0.6F));
-  controller.tick(observation(1240, -11.0F, 0.0F, 0.6F));
+  controller.tick(observation(1060, -11.0F, 0.0F, 0.1F, false, 0.6F));
+  controller.tick(observation(1070, -11.0F, 0.0F, 0.6F, false, 0.6F));
+  controller.tick(observation(1180, -11.0F, 0.0F, 0.6F, false, 0.6F));
+  controller.tick(observation(1240, -11.0F, 0.0F, 0.6F, false, 0.6F));
   if (!expect(controller.state() == ligature::State::Holding,
               "touchdown requires progress then sustained saturation") ||
       !expect(output.lastContains("done G30") ||
@@ -199,10 +200,10 @@ int main() {
               "M24 atomically returns to angle hold")) return 1;
 
   send(controller, "G30 P40", observation(1260, -11.0F));
-  controller.tick(observation(1400, -12.0F, -5.0F, 0.1F));
-  controller.tick(observation(1510, -12.0F, 0.0F, 0.6F));
-  controller.tick(observation(1620, -12.0F, 0.0F, 0.6F));
-  controller.tick(observation(1680, -12.0F, 0.0F, 0.6F));
+  controller.tick(observation(1400, -12.0F, -5.0F, 0.1F, false, 0.6F));
+  controller.tick(observation(1510, -12.0F, 0.0F, 0.6F, false, 0.6F));
+  controller.tick(observation(1620, -12.0F, 0.0F, 0.6F, false, 0.6F));
+  controller.tick(observation(1680, -12.0F, 0.0F, 0.6F, false, 0.6F));
   controller.tick(observation(1690, -12.3F, 0.0F, 0.6F));
   if (!expect(controller.state() == ligature::State::FaultTrusted,
               "hold movement becomes an unsolicited trusted fault") ||
@@ -390,6 +391,36 @@ int main() {
               "Studio enable cannot bypass production arming") ||
       !expect(ligature::productionLookingLine("M30", 3U),
               "unknown production-looking commands never become Studio targets"))
+    return 1;
+  if (!expect(ligature::evaluateStudioLine(
+                  "MQP0.2", 6U, ligature::State::IdleUntrusted, config)
+                      .runtimeModified,
+              "Studio tuning writes are bounded and volatile") ||
+      !expect(ligature::evaluateStudioLine(
+                  "MQI2001", 7U, ligature::State::IdleUntrusted, config)
+                      .action == ligature::StudioAction::Reject,
+              "Studio tuning writes cannot exceed immutable ceilings") ||
+      !expect(ligature::evaluateStudioLine(
+                  "M-10.0", 6U, ligature::State::Ready, config)
+                      .action == ligature::StudioAction::Target,
+              "signed Studio targets are accepted only in ready") ||
+      !expect(ligature::evaluateStudioLine(
+                  "M-10.0", 6U, ligature::State::IdleTrusted, config)
+                      .action == ligature::StudioAction::Reject,
+              "Studio targets cannot move while disarmed"))
+    return 1;
+
+  RecordingSink studioTargetOutput;
+  ligature::Controller studioTargetController(config, studioTargetOutput);
+  studioTargetController.reset(observation(0), true);
+  if (!expect(makeReady(studioTargetController, 10U),
+              "Studio target test reaches ready") ||
+      !expect(studioTargetController.updateStudioTarget(-10.0F),
+              "Studio target inside soft limits is accepted") ||
+      !expect(studioTargetController.driveRequest().target == -10.0F,
+              "accepted Studio target reaches the drive request") ||
+      !expect(!studioTargetController.updateStudioTarget(10.0F),
+              "Studio target outside soft limits is rejected"))
     return 1;
 
   RecordingSink runtimeLimitOutput;

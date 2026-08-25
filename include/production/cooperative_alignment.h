@@ -37,10 +37,21 @@ class CooperativeAlignment {
     DirectionSettle,
     ElectricalZeroHold,
     ElectricalZeroSettle,
+    CurrentARamp,
+    CurrentAWait,
+    CurrentASample,
+    CurrentBRamp,
+    CurrentBWait,
+    CurrentBSample,
   };
 
   void sampleCurrent();
+  void startCurrentSample();
+  bool collectCurrentSample();
+  bool alignCurrentPhaseA();
+  bool alignCurrentPhaseB();
   void fail();
+  void restorePreviousCalibration();
 
   BLDCMotor& motor_;
   FixedHallSensor& hall_;
@@ -54,6 +65,21 @@ class CooperativeAlignment {
   float middleAngle_;
   float observedCurrentA_;
   bool currentFinite_;
+  float previousVoltageLimitV_;
+  float previousElectricalZero_;
+  Direction previousSensorDirection_;
+  FOCMotorStatus previousMotorStatus_;
+  int previousCurrentPinA_;
+  int previousCurrentPinB_;
+  int previousCurrentPinC_;
+  float previousCurrentGainA_;
+  float previousCurrentGainB_;
+  float previousCurrentGainC_;
+  float previousCurrentOffsetA_;
+  float previousCurrentOffsetB_;
+  float previousCurrentOffsetC_;
+  PhaseCurrent_s currentAverage_;
+  uint8_t currentSampleCount_;
 };
 
 }  // namespace ligature

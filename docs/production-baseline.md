@@ -29,9 +29,10 @@ can change, the assembled lift axis still needs:
   calibration, Hall feedback, current feedback, endstop behavior, motion,
   homing, touchdown, hold, stop latency, serial scheduling, and capture timing.
 
-The source now includes cooperative alignment, immediate current/ADC-clipping
-and control-deadline fault observations, a bounded read/limits/monitoring Studio
-adapter, position-settle deadband behavior, and complete capture fields. The
+The source now includes cooperative Hall/electrical/current-sense alignment,
+immediate current/ADC-clipping and control-deadline fault observations, a
+bounded read/tuning/limits/monitoring Studio adapter, signed Studio targets in
+`READY`, position-settle deadband behavior, and complete capture fields. The
 conservative immediate current-fault rule and direct Hall-feedback speed request
 are the accepted issue #21 policies. Existing Hall, smoke-test, and geared-motor
 evidence still does not validate the assembled lift axis.

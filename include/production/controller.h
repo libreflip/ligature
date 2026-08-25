@@ -47,6 +47,7 @@ struct Observation {
   bool currentFinite;
   bool currentAdcClipped;
   bool controlDeadlineMissed;
+  float requestedQCurrentA;
 };
 
 enum class DriveMode : uint8_t {
@@ -120,6 +121,7 @@ class Controller {
   DriveRequest driveRequest() const { return drive_; }
   void markRuntimeModified() { runtimeModified_ = true; }
   bool updateRuntimeCurrentLimit(float currentLimitA);
+  bool updateStudioTarget(float targetAngleRad);
   bool positionTrusted() const;
   bool exclusiveOperationActive() const;
 
@@ -144,6 +146,7 @@ class Controller {
     float shaftAngleRad;
     float velocityRadS;
     float target;
+    float requestedCurrentA;
     float measuredCurrentA;
     float qVoltageV;
     int8_t hallState;
@@ -178,6 +181,9 @@ class Controller {
               const Observation& observation);
   void failOperation(const char* reason, const Observation& observation);
   void hardFault(const char* reason, const Observation& observation);
+  bool handleSafetyFault(const char* reason,
+                         const Observation& observation,
+                         bool activeBefore);
   void commandPwmOff();
   void commandHold(const Observation& observation);
   void emitStatus(const Observation& observation, const char* prefix);
@@ -201,7 +207,6 @@ class Controller {
   void transferCapture();
 
   const char* currentFaultReason(const Observation& observation) const;
-  float directSpeedRequest(float requestedMmS) const;
 
   const CommissionedConfig compiledConfig_;
   CommissionedConfig config_;

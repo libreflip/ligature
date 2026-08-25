@@ -120,6 +120,7 @@ Observation observe() {
           : isfinite(motor.current.q) && isfinite(motor.current.d),
       currentAdcClipped(),
       controlDeadlineMissed,
+      motor.current_sp,
   };
 }
 
@@ -141,7 +142,9 @@ void applyDriveRequest(const DriveRequest& request) {
       allPwmOff();
       return;
     case DriveMode::Alignment:
-      if (!alignment.active() && !alignment.start(millis())) {
+      if (!alignment.active() &&
+          (!driverInitialized || !currentSenseInitialized ||
+           !motorInitialized || !alignment.start(millis()))) {
         const AlignmentResult failed = {false, 0.0F, "UNKNOWN", -1, -1, -1,
                                         0.0F, 0.0F, 0.0F};
         controller.alignmentComplete(failed, observe());
@@ -223,6 +226,15 @@ void processLine() {
   if (decision.action == StudioAction::CommanderGlobal) {
     commander.run(lineBuffer);
   } else {
+    if (decision.action == StudioAction::Target) {
+      float target = 0.0F;
+      if (!ligature::parseStudioValue(lineBuffer + 1U, target) ||
+          !controller.updateStudioTarget(target)) {
+        Serial.println("error STUDIO REASON:SOFT_LIMIT");
+        lineLength = 0U;
+        return;
+      }
+    }
     commander.motor(&motor, lineBuffer + 1U);
     if (decision.runtimeModified) {
       if (lineBuffer[1] == 'L' && lineBuffer[2] == 'C') {
@@ -251,7 +263,8 @@ void serviceBoundedSerial() {
       continue;
     }
     if (discardingLine) continue;
-    if (lineLength < ligature::kMaximumProductionLine) {
+    if (lineLength < ligature::kMaximumProductionLine ||
+        (lineLength == ligature::kMaximumProductionLine && input == '\r')) {
       lineBuffer[lineLength++] = input;
     } else {
       discardingLine = true;

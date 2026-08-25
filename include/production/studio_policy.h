@@ -13,6 +13,7 @@ enum class StudioAction : uint8_t {
   Reject,
   CommanderGlobal,
   Motor,
+  Target,
 };
 
 struct StudioDecision {
@@ -27,11 +28,34 @@ inline bool studioStateAllowsParameters(const State state) {
          state == State::Holding;
 }
 
+inline bool studioStateAllowsWrites(const State state) {
+  return state == State::CommissioningOnly || state == State::IdleUntrusted ||
+         state == State::IdleTrusted || state == State::Ready;
+}
+
 inline bool parseStudioValue(const char* text, float& value) {
   if (text == nullptr || text[0] == '\0') return false;
   char* end = nullptr;
   value = strtof(text, &end);
-  return end != text && (*end == '\0' || *end == '\r') && isfinite(value);
+  return end != text &&
+         (*end == '\0' || *end == '\r' || *end == '\n') && isfinite(value);
+}
+
+inline float studioTuningCeiling(const char controller,
+                                 const char parameter,
+                                 const CommissionedConfig& config) {
+  if (parameter == 'P') return 100.0F;
+  if (parameter == 'I') return 2000.0F;
+  if (parameter == 'D') return 10.0F;
+  if (parameter == 'R') return 100000.0F;
+  if (parameter == 'F') return 1.0F;
+  if (parameter != 'L') return 0.0F;
+  if (controller == 'Q' || controller == 'D') return config.maximumVoltageV;
+  if (controller == 'V') return config.maximumCurrentA;
+  if (controller == 'A' && config.millimetresPerRadian > 0.0F) {
+    return config.maximumSpeedMmS / config.millimetresPerRadian;
+  }
+  return 0.0F;
 }
 
 inline StudioDecision evaluateStudioLine(
@@ -55,6 +79,14 @@ inline StudioDecision evaluateStudioLine(
 
   const char* command = line + 1U;
   const size_t commandLength = length - 1U;
+  if (commandLength > 1U &&
+      (command[0] == '+' || command[0] == '-')) {
+    float value = 0.0F;
+    if (state != State::Ready || !parseStudioValue(command, value)) {
+      return reject;
+    }
+    return {StudioAction::Target, true, false};
+  }
   if (commandLength == 1U && strchr("QDVACETRLK", command[0]) != nullptr) {
     return {StudioAction::Motor, false, false};
   }
@@ -71,14 +103,33 @@ inline StudioDecision evaluateStudioLine(
   }
 
   if (commandLength > 2U && command[0] == 'L' &&
-      strchr("UC", command[1]) != nullptr) {
+      strchr("UCV", command[1]) != nullptr) {
     float value = 0.0F;
     if (!parseStudioValue(command + 2U, value) || value <= 0.0F) {
       return reject;
     }
-    const float maximum = command[1] == 'U' ? config.maximumVoltageV
-                                             : config.maximumCurrentA;
+    float maximum = command[1] == 'U' ? config.maximumVoltageV
+                                      : config.maximumCurrentA;
+    if (command[1] == 'V') {
+      if (config.millimetresPerRadian <= 0.0F) return reject;
+      maximum = config.maximumSpeedMmS / config.millimetresPerRadian;
+    }
     if (!isfinite(maximum) || value > maximum) return reject;
+    if (!studioStateAllowsWrites(state)) return reject;
+    return {StudioAction::Motor, true, true};
+  }
+
+  if (commandLength > 2U && strchr("QDVA", command[0]) != nullptr &&
+      strchr("PIDRLF", command[1]) != nullptr) {
+    float value = 0.0F;
+    const float ceiling =
+        studioTuningCeiling(command[0], command[1], config);
+    if (!studioStateAllowsWrites(state) ||
+        !parseStudioValue(command + 2U, value) || value < 0.0F ||
+        (command[1] == 'F' && value <= 0.0F) || ceiling <= 0.0F ||
+        value > ceiling) {
+      return reject;
+    }
     return {StudioAction::Motor, true, true};
   }
 

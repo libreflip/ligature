@@ -125,6 +125,19 @@ bool Controller::updateRuntimeCurrentLimit(const float currentLimitA) {
   return true;
 }
 
+bool Controller::updateStudioTarget(const float targetAngleRad) {
+  if (state_ != State::Ready || !isfinite(targetAngleRad)) return false;
+  const float targetMm =
+      (targetAngleRad - homeAngleRad_) * config_.millimetresPerRadian;
+  if (targetMm < config_.bottomLimitMm || targetMm > config_.topLimitMm) {
+    return false;
+  }
+  drive_ = {DriveMode::Position, targetAngleRad,
+            config_.fastSpeedMmS / config_.millimetresPerRadian,
+            config_.currentLimitA};
+  return true;
+}
+
 bool Controller::positionTrusted() const {
   switch (state_) {
     case State::IdleTrusted:
@@ -642,8 +655,7 @@ void Controller::startTravel(const ParsedLine& parsed,
       ? observation.shaftAngleRad + target / config_.millimetresPerRadian
       : homeAngleRad_ + target / config_.millimetresPerRadian;
   drive_ = {DriveMode::Position, targetAngle,
-            directSpeedRequest(speed) /
-                config_.millimetresPerRadian,
+            speed / config_.millimetresPerRadian,
             config_.currentLimitA};
   emit("ok %s", parsed.command);
 }
@@ -707,14 +719,13 @@ void Controller::startTouchdown(const ParsedLine& parsed,
   touchdownContactDetected_ = false;
   const float seconds = (currentZ - config_.bottomLimitMm) /
                             config_.slowSpeedMmS +
-                        config_.startupAllowanceSeconds;
+                        config_.startupAllowanceSeconds +
+                        config_.settleSeconds;
   deadlineMs_ = secondsToDeadline(seconds, observation);
   const float current = config_.maximumPressCurrentA * pressPercent_ / 100.0F;
   drive_ = {DriveMode::Velocity,
-            -directSpeedRequest(config_.slowSpeedMmS) /
-                config_.millimetresPerRadian,
-            directSpeedRequest(config_.slowSpeedMmS) /
-                config_.millimetresPerRadian,
+            -config_.slowSpeedMmS / config_.millimetresPerRadian,
+            config_.slowSpeedMmS / config_.millimetresPerRadian,
             current};
   emit("ok G30");
 }
@@ -769,8 +780,13 @@ void Controller::alignmentComplete(const AlignmentResult& result,
   }
   const bool commissioningOnly = state_ == State::AligningCommissioningOnly;
   commandPwmOff();
-  if (!result.passed || !isfinite(result.electricalZero) ||
-      result.sensorDirection == nullptr) {
+  const bool directionValid =
+      result.sensorDirection != nullptr &&
+      (strcmp(result.sensorDirection, "CW") == 0 ||
+       strcmp(result.sensorDirection, "CCW") == 0);
+  if (!result.passed || !isfinite(result.electricalZero) || !directionValid ||
+      !isfinite(result.currentGainA) || !isfinite(result.currentGainB) ||
+      !isfinite(result.currentGainC)) {
     state_ = commissioningOnly ? State::CommissioningOnly
                                : State::IdleUntrusted;
     emitError("M40", "ALIGNMENT_FAILED");
@@ -792,31 +808,17 @@ void Controller::tick(const Observation& observation) {
   if (exclusiveOperationActive() || state_ == State::Holding ||
       state_ == State::Ready || state_ == State::ArmedUntrusted ||
       state_ == State::ArmedOverridePending) {
+    const char* reason = nullptr;
     if (!observation.hallValid) {
-      hardFault("HALL_INVALID", observation);
-      updateCapture(observation, activeBefore);
-      updateHeartbeat(observation);
-      return;
+      reason = "HALL_INVALID";
+    } else if (observation.endstopActive && state_ != State::Homing) {
+      reason = "ENDSTOP_UNEXPECTED";
+    } else if (observation.controlDeadlineMissed) {
+      reason = "CONTROL_DEADLINE";
+    } else {
+      reason = currentFaultReason(observation);
     }
-    if (observation.endstopActive && state_ != State::Homing) {
-      hardFault("ENDSTOP_UNEXPECTED", observation);
-      updateCapture(observation, activeBefore);
-      updateHeartbeat(observation);
-      return;
-    }
-    if (observation.controlDeadlineMissed) {
-      hardFault("CONTROL_DEADLINE", observation);
-      updateCapture(observation, activeBefore);
-      updateHeartbeat(observation);
-      return;
-    }
-    const char* currentFault = currentFaultReason(observation);
-    if (currentFault != nullptr) {
-      hardFault(currentFault, observation);
-      updateCapture(observation, activeBefore);
-      updateHeartbeat(observation);
-      return;
-    }
+    if (handleSafetyFault(reason, observation, activeBefore)) return;
   }
 
   if ((state_ == State::AligningCommissioningOnly ||
@@ -864,6 +866,7 @@ void Controller::updateCapture(const Observation& observation,
                 observation.shaftAngleRad,
                 observation.velocityRadS,
                 drive_.target,
+                observation.requestedQCurrentA,
                 observation.qCurrentA,
                 observation.qVoltageV,
                 observation.hallState,
@@ -881,12 +884,13 @@ void Controller::transferCapture() {
   for (uint16_t index = 0U; index < captureCount_; ++index) {
     const CaptureSample& sample = capture_[index];
     emit("capture I:%u T_MS:%lu STATE_ID:%u Z:%.3f ANGLE:%.6f "
-         "VEL_RAD_S:%.3f TARGET:%.6f IQ:%.3f UQ:%.3f HALL:%d ENDSTOP:%d",
+         "VEL_RAD_S:%.3f TARGET:%.6f TARGET_IQ:%.3f IQ:%.3f UQ:%.3f "
+         "HALL:%d ENDSTOP:%d",
          static_cast<unsigned int>(index),
          static_cast<unsigned long>(sample.timestampMs),
          static_cast<unsigned int>(sample.state), sample.positionMm,
          sample.shaftAngleRad, sample.velocityRadS, sample.target,
-         sample.measuredCurrentA, sample.qVoltageV,
+         sample.requestedCurrentA, sample.measuredCurrentA, sample.qVoltageV,
          static_cast<int>(sample.hallState), sample.endstop ? 1 : 0);
   }
   emit("done M121 COUNT:%u", static_cast<unsigned int>(captureCount_));
@@ -1031,8 +1035,13 @@ void Controller::updateTouchdown(const Observation& observation) {
   const bool graceComplete = elapsed(
       observation.nowMs, operationStartedMs_,
       static_cast<uint32_t>(config_.touchdownGraceSeconds * 1000.0F));
-  const bool saturated = fabsf(selectedCurrent - fabsf(observation.qCurrentA)) <=
-                         config_.touchdownCurrentToleranceA;
+  const bool requestedSaturation =
+      fabsf(selectedCurrent - fabsf(observation.requestedQCurrentA)) <=
+      config_.touchdownCurrentToleranceA;
+  const bool measuredSaturation =
+      fabsf(selectedCurrent - fabsf(observation.qCurrentA)) <=
+      config_.touchdownCurrentToleranceA;
+  const bool saturated = requestedSaturation && measuredSaturation;
   if (!saturated) {
     saturationStartedMs_ = 0U;
   } else if (saturationStartedMs_ == 0U) {
@@ -1074,10 +1083,6 @@ const char* Controller::currentFaultReason(
   return nullptr;
 }
 
-float Controller::directSpeedRequest(const float requestedMmS) const {
-  return requestedMmS;
-}
-
 void Controller::failOperation(const char* reason,
                                const Observation& observation) {
   const bool trusted = state_ == State::Moving || state_ == State::Calibrating ||
@@ -1109,6 +1114,16 @@ void Controller::hardFault(const char* reason,
   emit("fault %s CANCELLED:%s STATE:FAULT TRUST:%d Z:%s", reason, cancelled,
        trust ? 1 : 0, z);
   (void)observation;
+}
+
+bool Controller::handleSafetyFault(const char* reason,
+                                   const Observation& observation,
+                                   const bool activeBefore) {
+  if (reason == nullptr) return false;
+  hardFault(reason, observation);
+  updateCapture(observation, activeBefore);
+  updateHeartbeat(observation);
+  return true;
 }
 
 void Controller::commandPwmOff() {
