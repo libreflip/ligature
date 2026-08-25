@@ -24,6 +24,7 @@ constexpr CommissionedConfig kCommissionedConfig = {
     24.0F,   // maximumVoltageV
     50.0F,   // maximumSpeedMmS
     60.0F,   // maximumOperationSeconds
+    2000U,   // maximumControlPeriodUs (placeholder; commission on device)
     2.0F,    // startupAllowanceSeconds
     0.5F,    // settleSeconds
     1.0F,    // progressDwellSeconds

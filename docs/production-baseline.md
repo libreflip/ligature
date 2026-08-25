@@ -1,14 +1,14 @@
-# Production firmware baseline
+# Production firmware integration status
 
-The `production` PlatformIO environment is the first host-testable Ligature
-production-firmware baseline. Its platform-independent core is in
+The `production` PlatformIO environment contains the host-testable Ligature
+production firmware. Its platform-independent core is in
 `include/production/controller.h` and `src/production/controller.cpp`; the ESP32
 adapter is in `src/production/main.cpp`.
 
 ## Safety status
 
-This image is **not production-ready and must not be used for powered lift-axis
-motion yet**.
+This checkout is **not production-ready and must not be used for powered
+lift-axis motion yet**.
 
 `include/production/commissioned_config.h` deliberately has
 `commissioned=false` and an invalid distance conversion. The image therefore
@@ -19,20 +19,22 @@ can change, the assembled lift axis still needs:
   unset);
 - the accepted assembled-axis distance conversion, bottom limit, tuning,
   homing, touchdown, and press-level values;
-- replacement of the isolated provisional transient-current and low-speed
-  policies after their wayfinding decisions resolve;
-- a cooperative, interruptible `M40` adapter. The baseline core exposes the
-  alignment effect and result seam, but the ESP32 adapter fails `M40` closed
-  rather than invoking SimpleFOC's blocking `initFOC()`;
-- a bounded native SimpleFOC Studio adapter. This baseline accepts only the
-  strict production dialect; Studio traffic cannot fall through and cannot
-  arm or move the motor;
+- device validation of the cooperative `M40` alignment sequence and its
+  current cutoff during every phase;
+- confirmation of the compiled electrical zero, current-sense mapping and
+  gain signs on the assembled controller;
+- acceptance of the direct Hall-feedback request at every commissioned
+  operational speed;
 - device verification of boot/reset PWM behavior, stored electrical
   calibration, Hall feedback, current feedback, endstop behavior, motion,
   homing, touchdown, hold, stop latency, serial scheduling, and capture timing.
 
-No upload or physical test is evidence for this baseline. Existing Hall,
-smoke-test, and geared-motor evidence has not validated the assembled lift axis.
+The source now includes cooperative alignment, immediate current/ADC-clipping
+and control-deadline fault observations, a bounded read/limits/monitoring Studio
+adapter, position-settle deadband behavior, and complete capture fields. The
+conservative immediate current-fault rule and direct Hall-feedback speed request
+are the accepted issue #21 policies. Existing Hall, smoke-test, and geared-motor
+evidence still does not validate the assembled lift axis.
 
 ## Offline conformance
 
@@ -46,11 +48,13 @@ c++ -std=c++11 -Wall -Wextra -Werror -Iinclude \
 /tmp/ligature-production-conformance
 ```
 
-The harness covers fail-closed configuration, strict arm parsing, trust gates,
-the one-command relative override, homing and the negative-Z frame, soft-limit
-rejection, travel completion, `M53`/`M112`, fault recovery, heartbeat framing,
-touchdown/settled hold/release, and buffered capture transfer. It is simulation,
-not physical validation.
+The harness covers fail-closed configuration, strict and malformed grammar,
+command permissions, trust gates, the one-command relative override, homing and
+the negative-Z frame, soft limits, travel and alignment deadlines, operation
+framing, `M53`/`M112`, reset/reconnect behavior, synthetic Hall/current/endstop/
+control-deadline faults, heartbeat interleaving, touchdown saturation and hold,
+bounded Studio commands, and complete buffered capture transfer. It is
+simulation, not physical validation.
 
 Build the firmware with:
 

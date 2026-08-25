@@ -22,6 +22,7 @@ class FixedHallSensor : public Sensor {
   float getVelocity() override;
 
   bool sequenceValid() const { return sequenceValid_; }
+  uint8_t hallState() const { return hallState_; }
   int8_t electricSector() const { return electricSector_; }
 
   Pullup pullup = Pullup::USE_EXTERN;

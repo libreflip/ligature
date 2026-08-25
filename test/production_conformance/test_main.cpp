@@ -1,10 +1,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <math.h>
+
 #include <string>
 #include <vector>
 
 #include "production/controller.h"
+#include "production/studio_policy.h"
 
 namespace {
 
@@ -16,13 +19,21 @@ class RecordingSink : public ligature::LineSink {
     return !lines.empty() && lines.back().find(text) != std::string::npos;
   }
 
+  size_t countContains(const char* text) const {
+    size_t count = 0U;
+    for (const std::string& line : lines) {
+      if (line.find(text) != std::string::npos) ++count;
+    }
+    return count;
+  }
+
   std::vector<std::string> lines;
 };
 
 ligature::CommissionedConfig validConfig() {
   return {
       true, 1.0F, -100.0F, -2.0F, 0.2F, 20.0F, 5.0F, 10.0F, 3.0F,
-      1.5F, 2.9F, 3.0F, 24.0F, 50.0F, 60.0F, 0.1F, 0.05F, 0.2F,
+      1.5F, 2.9F, 3.0F, 24.0F, 50.0F, 60.0F, 2000U, 0.1F, 0.05F, 0.2F,
       0.1F, 0.1F, 0.05F, 1.5F, 50.0F,
   };
 }
@@ -31,7 +42,8 @@ ligature::Observation observation(uint32_t now, float angle = 0.0F,
                                   float velocity = 0.0F,
                                   float current = 0.0F,
                                   bool endstop = false) {
-  return {now, angle, velocity, current, endstop, true, true, false, false};
+  return {now, angle, velocity, current, 0.0F, 1, endstop, true, true, false,
+          false};
 }
 
 void send(ligature::Controller& controller, const char* line,
@@ -42,6 +54,31 @@ void send(ligature::Controller& controller, const char* line,
 bool expect(bool condition, const char* message) {
   if (!condition) fprintf(stderr, "FAIL: %s\n", message);
   return condition;
+}
+
+bool makeReady(ligature::Controller& controller, const uint32_t startMs) {
+  send(controller, "M3", observation(startMs));
+  send(controller, "G28", observation(startMs + 1U));
+  controller.tick(observation(startMs + 2U, 1.0F, 0.0F, 0.0F, true));
+  controller.tick(observation(startMs + 3U, 1.5F));
+  controller.tick(observation(startMs + 4U, -0.5F));
+  return controller.state() == ligature::State::Ready;
+}
+
+bool expectTravelFault(const ligature::CommissionedConfig& config,
+                       ligature::Observation fault,
+                       const char* reason,
+                       const ligature::State expectedState) {
+  RecordingSink output;
+  ligature::Controller controller(config, output);
+  controller.reset(observation(0), true);
+  if (!makeReady(controller, 10U)) return false;
+  send(controller, "G1 Z-10", observation(20, -0.5F));
+  controller.tick(fault);
+  const std::string expected = std::string("fault ") + reason +
+                               " CANCELLED:G1";
+  return expect(controller.state() == expectedState, reason) &&
+         expect(output.lastContains(expected.c_str()), reason);
 }
 
 }  // namespace
@@ -107,45 +144,271 @@ int main() {
       !expect(output.lastContains("CANCELLED:G1"),
               "routine stop retires active command")) return 1;
 
-  send(controller, "M112", observation(240, -8.0F));
+  const size_t terminalsBeforeTravel = output.countContains("done G1") +
+                                       output.countContains("error G1");
+  send(controller, "G1 Z-10 F300", observation(231, -8.0F));
+  controller.tick(observation(240, -10.0F, 0.0F, 1.5F));
+  controller.tick(observation(500, -10.0F, 0.0F, 1.5F));
+  const size_t terminalsAfterTravel = output.countContains("done G1") +
+                                      output.countContains("error G1");
+  if (!expect(terminalsAfterTravel == terminalsBeforeTravel + 1U,
+              "successful travel emits exactly one terminal response"))
+    return 1;
+
+  send(controller, "M112", observation(510, -10.0F));
   if (!expect(controller.state() == ligature::State::FaultTrusted,
               "emergency stop latches trusted fault") ||
       !expect(output.lastContains("CANCELLED:NONE"),
               "emergency stop has one terminal")) return 1;
-  send(controller, "G1 Z-10", observation(250, -8.0F));
+  send(controller, "G1 Z-10", observation(520, -10.0F));
   if (!expect(output.lastContains("FAULTED"), "fault gate enforced")) return 1;
-  send(controller, "M999", observation(260, -8.0F));
-  send(controller, "M3", observation(270, -8.0F));
+  send(controller, "M999", observation(530, -10.0F));
+  send(controller, "M3", observation(540, -10.0F));
 
-  send(controller, "M155 S0.2", observation(280, -8.0F));
-  controller.tick(observation(500, -8.0F));
+  send(controller, "M155 S0.2", observation(550, -10.0F));
+  controller.tick(observation(750, -10.0F));
   if (!expect(output.lastContains("status STATE:READY TRUST:1"),
               "heartbeat derives stable state and trust")) return 1;
 
-  send(controller, "G30 P40", observation(510, -8.0F));
-  controller.tick(observation(650, -9.0F, -5.0F, 0.1F));
-  controller.tick(observation(800, -9.0F, 0.0F, 0.6F));
-  controller.tick(observation(860, -9.0F, 0.0F, 0.6F));
+  send(controller, "G30 P40", observation(760, -10.0F));
+  controller.tick(observation(900, -11.0F, -5.0F, 0.1F));
+  controller.tick(observation(1050, -11.0F, 0.0F, 0.6F));
+  if (!expect(controller.driveRequest().mode == ligature::DriveMode::Velocity,
+              "one saturated sample cannot declare touchdown")) return 1;
+  controller.tick(observation(1060, -11.0F, 0.0F, 0.1F));
+  controller.tick(observation(1070, -11.0F, 0.0F, 0.6F));
+  controller.tick(observation(1180, -11.0F, 0.0F, 0.6F));
+  controller.tick(observation(1240, -11.0F, 0.0F, 0.6F));
   if (!expect(controller.state() == ligature::State::Holding,
               "touchdown requires progress then sustained saturation") ||
       !expect(output.lastContains("done G30") ||
                   output.lines[output.lines.size() - 2].find("done G30") !=
                       std::string::npos,
               "touchdown reports terminal before heartbeat")) return 1;
-  send(controller, "M24", observation(870, -9.0F));
+  send(controller, "?", observation(1245, -11.0F, 0.0F, 0.6F));
+  if (!output.lastContains("PRESS:40.0")) {
+    fprintf(stderr, "FAIL: status reports the commanded press level: %s\n",
+            output.lines.back().c_str());
+    return 1;
+  }
+  send(controller, "M3", observation(1246, -11.0F, 0.0F, 0.6F));
+  if (!expect(output.lastContains("done M3 STATE:HOLDING TRUST:1"),
+              "idempotent arm reports the actual holding state")) return 1;
+  send(controller, "M24", observation(1250, -11.0F));
   if (!expect(controller.state() == ligature::State::Ready,
               "M24 atomically returns to angle hold")) return 1;
 
-  send(controller, "M120 N3 D1", observation(880, -9.0F));
-  send(controller, "G1 Z-15", observation(890, -9.0F));
-  controller.tick(observation(900, -10.0F, -1.0F, 0.4F));
-  send(controller, "M53", observation(910, -10.0F));
-  send(controller, "M5", observation(920, -10.0F));
-  send(controller, "M121", observation(930, -10.0F));
+  send(controller, "G30 P40", observation(1260, -11.0F));
+  controller.tick(observation(1400, -12.0F, -5.0F, 0.1F));
+  controller.tick(observation(1510, -12.0F, 0.0F, 0.6F));
+  controller.tick(observation(1620, -12.0F, 0.0F, 0.6F));
+  controller.tick(observation(1680, -12.0F, 0.0F, 0.6F));
+  controller.tick(observation(1690, -12.3F, 0.0F, 0.6F));
+  if (!expect(controller.state() == ligature::State::FaultTrusted,
+              "hold movement becomes an unsolicited trusted fault") ||
+      !expect(output.lastContains("fault HOLD_MOVED CANCELLED:NONE"),
+              "completed touchdown does not emit a second G30 terminal"))
+    return 1;
+  send(controller, "M999", observation(1700, -12.3F));
+  send(controller, "M3", observation(1710, -12.3F));
+
+  send(controller, "M120 N3 D1", observation(1720, -12.3F));
+  send(controller, "G1 Z-15", observation(1730, -12.3F));
+  controller.tick(observation(1740, -13.0F, -1.0F, 0.4F));
+  send(controller, "M53", observation(1750, -13.0F));
+  send(controller, "M5", observation(1760, -13.0F));
+  send(controller, "M121", observation(1770, -13.0F));
   if (!expect(output.lastContains("done M121 COUNT:1"),
               "capture buffers during motion and transfers only PWM-off"))
     return 1;
-  send(controller, "M122", observation(940, -10.0F));
+  if (!expect(output.countContains("UQ:") == 1U &&
+                  output.countContains("HALL:") == 1U,
+              "capture includes q-axis voltage and raw Hall state"))
+    return 1;
+  send(controller, "M122", observation(1780, -13.0F));
+
+  RecordingSink reconnectOutput;
+  ligature::Controller reconnectController(config, reconnectOutput);
+  reconnectController.reset(observation(0), true);
+  if (!expect(makeReady(reconnectController, 10U),
+              "reconnect test reaches ready")) return 1;
+  send(reconnectController, "G1 Z-10", observation(20, -0.5F));
+  const ligature::DriveRequest movingRequest =
+      reconnectController.driveRequest();
+  send(reconnectController, "?", observation(21, -1.0F));
+  if (!expect(reconnectController.state() == ligature::State::Moving,
+              "status traffic does not interrupt an exclusive move") ||
+      !expect(reconnectController.driveRequest().target == movingRequest.target,
+              "serial activity cannot replace the active target") ||
+      !expect(reconnectOutput.lastContains("state STATE:MOVING"),
+              "status remains available during motion"))
+    return 1;
+  reconnectController.reset(observation(22, -1.0F), true);
+  if (!expect(reconnectController.state() == ligature::State::IdleUntrusted,
+              "reset cancels motion and invalidates position trust") ||
+      !expect(reconnectController.driveRequest().mode ==
+                  ligature::DriveMode::PwmOff,
+              "reset commands PWM off"))
+    return 1;
+
+  RecordingSink moveDeadlineOutput;
+  ligature::Controller moveDeadlineController(config, moveDeadlineOutput);
+  moveDeadlineController.reset(observation(0), true);
+  if (!expect(makeReady(moveDeadlineController, 10U),
+              "move-deadline test reaches ready")) return 1;
+  send(moveDeadlineController, "G1 Z-10", observation(20, -0.5F));
+  moveDeadlineController.tick(observation(2000, -1.0F));
+  if (!expect(moveDeadlineController.state() == ligature::State::IdleTrusted,
+              "travel deadline failure disarms and preserves trust") ||
+      !expect(moveDeadlineOutput.lastContains(
+                  "error G1 REASON:MOVE_FAILED"),
+              "travel deadline emits one terminal failure"))
+    return 1;
+
+  RecordingSink touchdownLimitOutput;
+  ligature::Controller touchdownLimitController(config, touchdownLimitOutput);
+  touchdownLimitController.reset(observation(0), true);
+  if (!expect(makeReady(touchdownLimitController, 10U),
+              "touchdown-limit test reaches ready")) return 1;
+  send(touchdownLimitController, "G30 P40", observation(20, -0.5F));
+  touchdownLimitController.tick(observation(21, -98.5F, -5.0F, 0.1F));
+  if (!expect(touchdownLimitController.state() ==
+                  ligature::State::IdleTrusted,
+              "no-contact touchdown disarms at the bottom limit") ||
+      !expect(touchdownLimitOutput.lastContains(
+                  "error G30 REASON:TOUCHDOWN_FAILED"),
+              "no-contact touchdown has a terminal failure"))
+    return 1;
+
+  RecordingSink captureBoundsOutput;
+  ligature::Controller captureBoundsController(config, captureBoundsOutput);
+  captureBoundsController.reset(observation(0), true);
+  send(captureBoundsController, "M120 N65", observation(1));
+  if (!expect(captureBoundsOutput.lastContains("REASON:OUT_OF_RANGE"),
+              "capture sample count is bounded")) return 1;
+  send(captureBoundsController, "M120 N1 D1001", observation(2));
+  if (!expect(captureBoundsOutput.lastContains("REASON:OUT_OF_RANGE"),
+              "capture decimation is bounded")) return 1;
+  send(captureBoundsController, "M120 N1", observation(3));
+  send(captureBoundsController, "M120 N1", observation(4));
+  if (!expect(captureBoundsOutput.lastContains("REASON:BUSY"),
+              "an armed capture cannot be replaced")) return 1;
+  send(captureBoundsController, "M122", observation(5));
+
+  RecordingSink grammarOutput;
+  ligature::Controller grammarController(config, grammarOutput);
+  grammarController.reset(observation(0), true);
+  grammarController.acceptLine("", 0U, observation(1));
+  if (!expect(grammarOutput.lastContains("REASON:SYNTAX"),
+              "empty lines are rejected")) return 1;
+  const char nonAscii[] = {'M', '3', static_cast<char>(0x80)};
+  grammarController.acceptLine(nonAscii, sizeof(nonAscii), observation(2));
+  if (!expect(grammarOutput.lastContains("REASON:NON_ASCII"),
+              "non-ASCII lines are rejected")) return 1;
+  char overlong[ligature::kMaximumProductionLine + 1U];
+  memset(overlong, 'A', sizeof(overlong));
+  grammarController.acceptLine(overlong, sizeof(overlong), observation(3));
+  if (!expect(grammarOutput.lastContains("REASON:LINE_TOO_LONG"),
+              "overlong lines are rejected once")) return 1;
+  send(grammarController, "M3\r", observation(4));
+  if (!expect(grammarController.state() == ligature::State::ArmedUntrusted,
+              "one trailing carriage return is ignored")) return 1;
+  send(grammarController, "G1 Z-10e2", observation(5));
+  if (!expect(grammarOutput.lastContains("REASON:INVALID_PARAM"),
+              "exponent notation is rejected")) return 1;
+  send(grammarController, "G1 Z-10 Z-20", observation(6));
+  if (!expect(grammarOutput.lastContains("REASON:DUPLICATE_PARAM"),
+              "duplicate parameters are rejected")) return 1;
+  send(grammarController, "G1", observation(7));
+  if (!expect(grammarOutput.lastContains("REASON:MISSING_PARAM"),
+              "missing travel targets are rejected")) return 1;
+  ligature::Observation unavailableCurrent = observation(8);
+  unavailableCurrent.qCurrentA = NAN;
+  unavailableCurrent.currentFinite = false;
+  send(grammarController, "?", unavailableCurrent);
+  if (!expect(grammarOutput.lastContains("IQ:?"),
+              "status marks unavailable current instead of printing zero"))
+    return 1;
+
+  RecordingSink currentFaultOutput;
+  ligature::Controller currentFaultController(config, currentFaultOutput);
+  currentFaultController.reset(observation(0), true);
+  if (!expect(makeReady(currentFaultController, 10U),
+              "fault test reaches ready")) return 1;
+  send(currentFaultController, "G1 Z-10", observation(20, -0.5F));
+  currentFaultController.tick(observation(21, -1.0F, -1.0F, 3.0F));
+  if (!expect(currentFaultOutput.lastContains(
+                  "fault CURRENT_LIMIT CANCELLED:G1"),
+              "overcurrent has a distinct hard-fault reason") ||
+      !expect(currentFaultOutput.lastContains("Z:-2.500"),
+              "trusted hard faults report their measured position"))
+    return 1;
+
+  ligature::Observation invalidHall = observation(21, -1.0F);
+  invalidHall.hallValid = false;
+  if (!expectTravelFault(config, invalidHall, "HALL_INVALID",
+                         ligature::State::FaultUntrusted))
+    return 1;
+  ligature::Observation clippedCurrent = observation(21, -1.0F);
+  clippedCurrent.currentAdcClipped = true;
+  if (!expectTravelFault(config, clippedCurrent, "CURRENT_ADC_CLIPPED",
+                         ligature::State::FaultTrusted))
+    return 1;
+  ligature::Observation invalidCurrent = observation(21, -1.0F);
+  invalidCurrent.currentFinite = false;
+  if (!expectTravelFault(config, invalidCurrent, "CURRENT_FEEDBACK",
+                         ligature::State::FaultTrusted))
+    return 1;
+  ligature::Observation unexpectedEndstop = observation(21, -1.0F);
+  unexpectedEndstop.endstopActive = true;
+  if (!expectTravelFault(config, unexpectedEndstop, "ENDSTOP_UNEXPECTED",
+                         ligature::State::FaultUntrusted))
+    return 1;
+  ligature::Observation missedDeadline = observation(21, -1.0F);
+  missedDeadline.controlDeadlineMissed = true;
+  if (!expectTravelFault(config, missedDeadline, "CONTROL_DEADLINE",
+                         ligature::State::FaultTrusted))
+    return 1;
+
+  const ligature::StudioDecision studioLimit = ligature::evaluateStudioLine(
+      "MLC2.5", 6U, ligature::State::IdleUntrusted, config);
+  if (!expect(studioLimit.action == ligature::StudioAction::Motor &&
+                  studioLimit.write && studioLimit.runtimeModified,
+              "Studio current-limit writes are bounded and marked volatile"))
+    return 1;
+  if (!expect(ligature::evaluateStudioLine(
+                  "MLC3.0", 6U, ligature::State::IdleUntrusted, config)
+                      .action == ligature::StudioAction::Reject,
+              "Studio cannot exceed the immutable current ceiling") ||
+      !expect(ligature::evaluateStudioLine(
+                  "MLC2.0", 6U, ligature::State::Moving, config)
+                      .action == ligature::StudioAction::Reject,
+              "Studio writes are busy during exclusive motion") ||
+      !expect(ligature::evaluateStudioLine(
+                  "ME1", 3U, ligature::State::Ready, config)
+                      .action == ligature::StudioAction::Reject,
+              "Studio enable cannot bypass production arming") ||
+      !expect(ligature::productionLookingLine("M30", 3U),
+              "unknown production-looking commands never become Studio targets"))
+    return 1;
+
+  RecordingSink runtimeLimitOutput;
+  ligature::Controller runtimeLimitController(config, runtimeLimitOutput);
+  runtimeLimitController.reset(observation(0), true);
+  if (!expect(runtimeLimitController.updateRuntimeCurrentLimit(1.2F),
+              "bounded Studio current limit reaches the controller"))
+    return 1;
+  send(runtimeLimitController, "M3", observation(1));
+  if (!expect(runtimeLimitController.driveRequest().currentLimitA == 1.2F,
+              "production arming uses the volatile current limit"))
+    return 1;
+  send(runtimeLimitController, "?", observation(2));
+  if (!expect(runtimeLimitOutput.lastContains("RUNTIME_MODIFIED:1"),
+              "status exposes volatile Studio changes")) return 1;
+  runtimeLimitController.reset(observation(3), true);
+  send(runtimeLimitController, "M3", observation(4));
+  if (!expect(runtimeLimitController.driveRequest().currentLimitA == 1.5F,
+              "reset restores the compiled current limit")) return 1;
 
   RecordingSink invalidOutput;
   ligature::CommissionedConfig invalid = validConfig();
@@ -158,6 +421,75 @@ int main() {
       !expect(invalidOutput.lastContains("CONFIG_INVALID"),
               "invalid configuration cannot arm")) return 1;
 
-  puts("GREEN: production protocol/state-machine conformance baseline passes");
+  RecordingSink unsafeSpeedOutput;
+  ligature::CommissionedConfig unsafeSpeed = validConfig();
+  unsafeSpeed.fastSpeedMmS = unsafeSpeed.maximumSpeedMmS + 1.0F;
+  ligature::Controller unsafeSpeedController(unsafeSpeed, unsafeSpeedOutput);
+  unsafeSpeedController.reset(observation(0), true);
+  send(unsafeSpeedController, "M3", observation(1));
+  if (!expect(unsafeSpeedController.state() ==
+                  ligature::State::CommissioningOnly,
+              "configured operating speeds cannot exceed their ceiling"))
+    return 1;
+
+  RecordingSink alignmentTimeoutOutput;
+  ligature::Controller alignmentTimeoutController(invalid,
+                                                   alignmentTimeoutOutput);
+  alignmentTimeoutController.reset(observation(0), true);
+  send(alignmentTimeoutController, "M40", observation(1));
+  alignmentTimeoutController.tick(observation(60002));
+  if (!expect(alignmentTimeoutController.state() ==
+                  ligature::State::CommissioningOnly,
+              "alignment timeout returns to commissioning-only") ||
+      !expect(alignmentTimeoutOutput.lastContains(
+                  "error M40 REASON:ALIGNMENT_FAILED"),
+              "alignment has a bounded terminal failure"))
+    return 1;
+
+  RecordingSink alignmentResultOutput;
+  ligature::Controller alignmentResultController(invalid,
+                                                  alignmentResultOutput);
+  alignmentResultController.reset(observation(0), true);
+  send(alignmentResultController, "M40", observation(1));
+  const ligature::AlignmentResult alignmentResult = {
+      true, 5.235988F, "CCW", 35, 34, -1, 2.0F, -2.0F, 0.0F};
+  alignmentResultController.alignmentComplete(alignmentResult,
+                                               observation(2));
+  if (!expect(alignmentResultOutput.lastContains("CURRENT_PINS:35,34,-1") &&
+                  alignmentResultOutput.lastContains(
+                      "CURRENT_GAINS:2.000000,-2.000000,0.000000"),
+              "alignment reports current-sense mapping and gain signs"))
+    return 1;
+
+  RecordingSink calibrationResetOutput;
+  ligature::Controller calibrationResetController(config,
+                                                   calibrationResetOutput);
+  calibrationResetController.reset(observation(0), true);
+  if (!expect(makeReady(calibrationResetController, 10U),
+              "calibration reset test reaches ready")) return 1;
+  send(calibrationResetController, "M41 R-1", observation(20, -0.5F));
+  calibrationResetController.tick(observation(1400, -6.783185F));
+  calibrationResetController.tick(observation(1460, -6.783185F));
+  calibrationResetController.reset(observation(1500, -6.783185F), true);
+  send(calibrationResetController, "M41 Z-5", observation(1501, -6.783185F));
+  if (!expect(calibrationResetOutput.lastContains(
+                  "error M41 REASON:CALIBRATION_FAILED"),
+              "reset discards a volatile distance-calibration candidate"))
+    return 1;
+
+  RecordingSink calibrationOutput;
+  ligature::Controller calibrationController(config, calibrationOutput);
+  calibrationController.reset(observation(0), true);
+  if (!expect(makeReady(calibrationController, 10U),
+              "distance-calibration test reaches ready")) return 1;
+  send(calibrationController, "M41 R-1", observation(20, -0.5F));
+  calibrationController.tick(observation(1400, -6.783185F));
+  calibrationController.tick(observation(1460, -6.783185F));
+  send(calibrationController, "M41 Z-5", observation(1470, -6.783185F));
+  if (!expect(calibrationOutput.lastContains("done M41 MM_PER_REV:5.000000"),
+              "distance calibration reports its volatile conversion"))
+    return 1;
+
+  puts("GREEN: production protocol/state-machine conformance passes");
   return 0;
 }

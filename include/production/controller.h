@@ -24,6 +24,7 @@ struct CommissionedConfig {
   float maximumVoltageV;
   float maximumSpeedMmS;
   float maximumOperationSeconds;
+  uint32_t maximumControlPeriodUs;
   float startupAllowanceSeconds;
   float settleSeconds;
   float progressDwellSeconds;
@@ -39,6 +40,8 @@ struct Observation {
   float shaftAngleRad;
   float velocityRadS;
   float qCurrentA;
+  float qVoltageV;
+  int8_t hallState;
   bool endstopActive;
   bool hallValid;
   bool currentFinite;
@@ -60,6 +63,18 @@ struct DriveRequest {
   float target;
   float speedLimitRadS;
   float currentLimitA;
+};
+
+struct AlignmentResult {
+  bool passed;
+  float electricalZero;
+  const char* sensorDirection;
+  int currentPinA;
+  int currentPinB;
+  int currentPinC;
+  float currentGainA;
+  float currentGainB;
+  float currentGainC;
 };
 
 class LineSink {
@@ -98,12 +113,13 @@ class Controller {
 
   // Hardware adapters complete the explicitly supervised operations whose
   // electrical details are intentionally outside the platform-independent core.
-  void alignmentComplete(bool passed, float electricalZero,
-                         const char* sensorDirection,
+  void alignmentComplete(const AlignmentResult& result,
                          const Observation& observation);
 
   State state() const { return state_; }
   DriveRequest driveRequest() const { return drive_; }
+  void markRuntimeModified() { runtimeModified_ = true; }
+  bool updateRuntimeCurrentLimit(float currentLimitA);
   bool positionTrusted() const;
   bool exclusiveOperationActive() const;
 
@@ -129,6 +145,8 @@ class Controller {
     float velocityRadS;
     float target;
     float measuredCurrentA;
+    float qVoltageV;
+    int8_t hallState;
     bool endstop;
   };
 
@@ -182,11 +200,10 @@ class Controller {
   void updateCapture(const Observation& observation, bool activeBefore);
   void transferCapture();
 
-  // These are replacement seams for open policy tickets 16 and 17. No other
-  // production logic depends on the provisional policy details.
-  bool provisionalCurrentFault(const Observation& observation) const;
-  float provisionalLowSpeedRequest(float requestedMmS) const;
+  const char* currentFaultReason(const Observation& observation) const;
+  float directSpeedRequest(float requestedMmS) const;
 
+  const CommissionedConfig compiledConfig_;
   CommissionedConfig config_;
   LineSink& output_;
   State state_;
@@ -203,6 +220,7 @@ class Controller {
   uint32_t settleStartedMs_;
   uint32_t saturationStartedMs_;
   bool touchdownContactDetected_;
+  bool runtimeModified_;
   uint32_t heartbeatIntervalMs_;
   uint32_t nextHeartbeatMs_;
   char activeToken_[5];
