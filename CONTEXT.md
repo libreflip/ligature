@@ -63,3 +63,7 @@ _Avoid_: Safety override, unlimited jog, unhomed absolute move
 **Position trust**:
 Confidence that the lift-axis coordinate frame has remained continuously known since successful homing. A routine stop, disarm, or emergency stop does not by itself invalidate it; reset, loss of position observation, failed or interrupted homing, and unexpected upper-endstop contact do. It deliberately does not account for gearbox or belt slip.
 _Avoid_: Persisted position, guaranteed physical position
+
+**Production acceptance**:
+Supervised evidence that the one assembled hackerspace machine can run its intended workflow with representative books. It does not claim unattended operation, safety certification, formal reliability, or validity for other machines.
+_Avoid_: Production qualification, safety approval
