@@ -130,6 +130,9 @@ struct AlignmentResult {
   float currentGainA;
   float currentGainB;
   float currentGainC;
+  const char* failurePhase;
+  const char* failureDetail;
+  float peakPhaseCurrentA;
 };
 
 class LineSink {

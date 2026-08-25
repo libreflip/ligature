@@ -129,12 +129,20 @@ void applyDriveRequest(const DriveRequest& request) {
       allPwmOff();
       return;
     case DriveMode::Alignment:
-      if (!alignment.active() &&
-          (!driverInitialized || !currentSenseInitialized ||
-           !motorInitialized || !alignment.start(millis()))) {
+      if (alignment.active()) return;
+      if (!driverInitialized || !currentSenseInitialized ||
+          !motorInitialized) {
+        const char* detail = !driverInitialized
+                                 ? "DRIVER_INIT"
+                                 : !currentSenseInitialized
+                                       ? "CURRENT_SENSE_INIT"
+                                       : "MOTOR_INIT";
         const AlignmentResult failed = {false, 0.0F, "UNKNOWN", -1, -1, -1,
-                                        0.0F, 0.0F, 0.0F};
+                                        0.0F, 0.0F, 0.0F, "START", detail,
+                                        0.0F};
         controller.alignmentComplete(failed, observe());
+      } else if (!alignment.start(millis())) {
+        controller.alignmentComplete(alignment.result(), observe());
       }
       return;
     case DriveMode::HoldAngle:

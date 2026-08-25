@@ -589,7 +589,11 @@ int main() {
               "alignment timeout returns to commissioning-only") ||
       !expect(alignmentTimeoutOutput.lastContains(
                   "error M40 REASON:ALIGNMENT_FAILED"),
-              "alignment has a bounded terminal failure"))
+              "alignment has a bounded terminal failure") ||
+      !expect(alignmentTimeoutOutput.lastContains(
+                  "PHASE:CONTROLLER DETAIL:TIMEOUT "
+                  "PEAK_PHASE_CURRENT_A:0.000"),
+              "alignment failure reports actionable diagnostics"))
     return 1;
 
   RecordingSink alignmentResultOutput;
@@ -598,13 +602,30 @@ int main() {
   alignmentResultController.reset(observation(0), true);
   send(alignmentResultController, "M40", observation(1));
   const ligature::AlignmentResult alignmentResult = {
-      true, 5.235988F, "CCW", 35, 34, -1, 2.0F, -2.0F, 0.0F};
+      true, 5.235988F, "CCW", 35, 34, -1, 2.0F, -2.0F, 0.0F,
+      "COMPLETE", "NONE", 1.25F};
   alignmentResultController.alignmentComplete(alignmentResult,
                                                observation(2));
   if (!expect(alignmentResultOutput.lastContains("CURRENT_PINS:35,34,-1") &&
                   alignmentResultOutput.lastContains(
                       "CURRENT_GAINS:2.000000,-2.000000,0.000000"),
               "alignment reports current-sense mapping and gain signs"))
+    return 1;
+
+  RecordingSink alignmentFailureOutput;
+  ligature::Controller alignmentFailureController(invalid,
+                                                   alignmentFailureOutput);
+  alignmentFailureController.reset(observation(0), true);
+  send(alignmentFailureController, "M40", observation(1));
+  const ligature::AlignmentResult alignmentFailure = {
+      false, 0.0F, "UNKNOWN", -1, -1, -1, 0.0F, 0.0F, 0.0F,
+      "CURRENT_A_SAMPLE", "CURRENT_RATIO", 1.234F};
+  alignmentFailureController.alignmentComplete(alignmentFailure,
+                                                observation(2));
+  if (!expect(alignmentFailureOutput.lastContains(
+                  "PHASE:CURRENT_A_SAMPLE DETAIL:CURRENT_RATIO "
+                  "PEAK_PHASE_CURRENT_A:1.234"),
+              "alignment reports the hardware failure boundary"))
     return 1;
 
   RecordingSink calibrationResetOutput;

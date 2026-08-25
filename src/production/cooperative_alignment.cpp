@@ -41,6 +41,8 @@ CooperativeAlignment::CooperativeAlignment(
       middleAngle_(0.0F),
       observedCurrentA_(0.0F),
       currentFinite_(true),
+      failurePhase_("NONE"),
+      failureDetail_("NONE"),
       previousVoltageLimitV_(0.0F),
       previousElectricalZero_(NOT_SET),
       previousSensorDirection_(Direction::UNKNOWN),
@@ -60,6 +62,8 @@ CooperativeAlignment::CooperativeAlignment(
 bool CooperativeAlignment::start(const uint32_t nowMs) {
   if (active() || !isfinite(voltageLimitV_) || voltageLimitV_ <= 0.0F ||
       !isfinite(currentLimitA_) || currentLimitA_ <= 0.0F) {
+    failurePhase_ = "START";
+    failureDetail_ = "INVALID_LIMIT";
     return false;
   }
   previousVoltageLimitV_ = motor_.voltage_limit;
@@ -88,6 +92,8 @@ bool CooperativeAlignment::start(const uint32_t nowMs) {
   middleAngle_ = 0.0F;
   observedCurrentA_ = 0.0F;
   currentFinite_ = true;
+  failurePhase_ = "NONE";
+  failureDetail_ = "NONE";
   progress_ = Progress::Running;
   return true;
 }
@@ -96,8 +102,12 @@ CooperativeAlignment::Progress CooperativeAlignment::service(
     const uint32_t nowMs) {
   if (!active()) return progress_;
   sampleCurrent();
-  if (!currentFinite_ || observedCurrentA_ > currentLimitA_) {
-    fail();
+  if (!currentFinite_) {
+    fail("NONFINITE_CURRENT");
+    return progress_;
+  }
+  if (observedCurrentA_ > currentLimitA_) {
+    fail("CURRENT_LIMIT");
     return progress_;
   }
   if (!due(nowMs, nextStepMs_)) return progress_;
@@ -138,7 +148,7 @@ CooperativeAlignment::Progress CooperativeAlignment::service(
       const float endAngle = hall_.getAngle();
       const float moved = fabsf(middleAngle_ - endAngle);
       if (moved < kMinimumMovement) {
-        fail();
+        fail("NO_HALL_MOVEMENT");
         break;
       }
       motor_.sensor_direction =
@@ -147,7 +157,7 @@ CooperativeAlignment::Progress CooperativeAlignment::service(
           fabsf(moved * static_cast<float>(motor_.pole_pairs) - kTwoPi) <=
           0.5F;
       if (!motor_.pp_check_result) {
-        fail();
+        fail("POLE_PAIR_MISMATCH");
         break;
       }
       motor_.zero_electric_angle = 0.0F;
@@ -196,7 +206,7 @@ CooperativeAlignment::Progress CooperativeAlignment::service(
       }
       motor_.driver->setPwm(0.0F, 0.0F, 0.0F);
       if (!alignCurrentPhaseA()) {
-        fail();
+        fail(failureDetail_);
         break;
       }
       step_ = 0;
@@ -230,7 +240,7 @@ CooperativeAlignment::Progress CooperativeAlignment::service(
       }
       motor_.driver->setPwm(0.0F, 0.0F, 0.0F);
       if (!alignCurrentPhaseB()) {
-        fail();
+        fail(failureDetail_);
         break;
       }
       motor_.disable();
@@ -247,6 +257,8 @@ void CooperativeAlignment::abort() {
   motor_.setPhaseVoltage(0.0F, 0.0F, 0.0F);
   motor_.disable();
   if (progress_ == Progress::Running) {
+    failurePhase_ = phaseName();
+    failureDetail_ = "ABORTED";
     restorePreviousCalibration();
     progress_ = Progress::Failed;
   }
@@ -266,7 +278,10 @@ AlignmentResult CooperativeAlignment::result() const {
           currentSense_.pinC,
           currentSense_.gain_a,
           currentSense_.gain_b,
-          currentSense_.gain_c};
+          currentSense_.gain_c,
+          progress_ == Progress::Passed ? "COMPLETE" : failurePhase_,
+          progress_ == Progress::Passed ? "NONE" : failureDetail_,
+          observedCurrentA_};
 }
 
 void CooperativeAlignment::sampleCurrent() {
@@ -311,8 +326,16 @@ bool CooperativeAlignment::alignCurrentPhaseA() {
       second = magnitudes[index];
     }
   }
-  if (maximum < kMinimumAlignmentCurrentA || second <= 0.0F ||
-      maximum / second < kMinimumDominanceRatio || maximumIndex == 2U) {
+  if (maximum < kMinimumAlignmentCurrentA) {
+    failureDetail_ = "CURRENT_TOO_LOW";
+    return false;
+  }
+  if (second <= 0.0F || maximum / second < kMinimumDominanceRatio) {
+    failureDetail_ = "CURRENT_RATIO";
+    return false;
+  }
+  if (maximumIndex == 2U) {
+    failureDetail_ = "UNEXPECTED_CURRENT_CHANNEL";
     return false;
   }
   if (maximumIndex == 1U) {
@@ -349,15 +372,55 @@ bool CooperativeAlignment::alignCurrentPhaseB() {
       second = magnitudes[index];
     }
   }
-  if (maximum < kMinimumAlignmentCurrentA || second <= 0.0F ||
-      maximum / second < kMinimumDominanceRatio || maximumIndex != 1U) {
+  if (maximum < kMinimumAlignmentCurrentA) {
+    failureDetail_ = "CURRENT_TOO_LOW";
+    return false;
+  }
+  if (second <= 0.0F || maximum / second < kMinimumDominanceRatio) {
+    failureDetail_ = "CURRENT_RATIO";
+    return false;
+  }
+  if (maximumIndex != 1U) {
+    failureDetail_ = "UNEXPECTED_CURRENT_CHANNEL";
     return false;
   }
   if (currentAverage_.b < 0.0F) currentSense_.gain_b *= -1.0F;
   return true;
 }
 
-void CooperativeAlignment::fail() {
+const char* CooperativeAlignment::phaseName() const {
+  switch (phase_) {
+    case Phase::ForwardSweep:
+      return "FORWARD_SWEEP";
+    case Phase::CaptureMiddle:
+      return "CAPTURE_MIDDLE";
+    case Phase::ReverseSweep:
+      return "REVERSE_SWEEP";
+    case Phase::DirectionSettle:
+      return "DIRECTION_SETTLE";
+    case Phase::ElectricalZeroHold:
+      return "ELECTRICAL_ZERO_HOLD";
+    case Phase::ElectricalZeroSettle:
+      return "ELECTRICAL_ZERO_SETTLE";
+    case Phase::CurrentARamp:
+      return "CURRENT_A_RAMP";
+    case Phase::CurrentAWait:
+      return "CURRENT_A_WAIT";
+    case Phase::CurrentASample:
+      return "CURRENT_A_SAMPLE";
+    case Phase::CurrentBRamp:
+      return "CURRENT_B_RAMP";
+    case Phase::CurrentBWait:
+      return "CURRENT_B_WAIT";
+    case Phase::CurrentBSample:
+      return "CURRENT_B_SAMPLE";
+  }
+  return "UNKNOWN";
+}
+
+void CooperativeAlignment::fail(const char* detail) {
+  failurePhase_ = phaseName();
+  failureDetail_ = detail;
   motor_.setPhaseVoltage(0.0F, 0.0F, 0.0F);
   motor_.disable();
   restorePreviousCalibration();

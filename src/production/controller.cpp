@@ -858,7 +858,18 @@ void Controller::alignmentComplete(const AlignmentResult& result,
       !isfinite(result.currentGainC)) {
     state_ = commissioningOnly ? State::CommissioningOnly
                                : State::IdleUntrusted;
-    emitError("M40", "ALIGNMENT_FAILED");
+    const char* phase = result.failurePhase == nullptr
+                            ? "UNKNOWN"
+                            : result.failurePhase;
+    const char* detail = result.passed || result.failureDetail == nullptr
+                             ? "INVALID_RESULT"
+                             : result.failureDetail;
+    const float peakCurrent = isfinite(result.peakPhaseCurrentA)
+                                  ? result.peakPhaseCurrentA
+                                  : 0.0F;
+    emit("error M40 REASON:ALIGNMENT_FAILED PHASE:%s DETAIL:%s "
+         "PEAK_PHASE_CURRENT_A:%.3f",
+         phase, detail, peakCurrent);
     return;
   }
   state_ = commissioningOnly ? State::CommissioningOnly
@@ -900,7 +911,8 @@ void Controller::tick(const Observation& observation) {
        state_ == State::AligningConfigured) &&
       reachedDeadline(observation)) {
     const AlignmentResult failed = {false, 0.0F, "UNKNOWN", -1, -1, -1,
-                                    0.0F, 0.0F, 0.0F};
+                                    0.0F, 0.0F, 0.0F, "CONTROLLER", "TIMEOUT",
+                                    fabsf(observation.qCurrentA)};
     alignmentComplete(failed, observation);
   }
 

@@ -50,7 +50,8 @@ class CooperativeAlignment {
   bool collectCurrentSample();
   bool alignCurrentPhaseA();
   bool alignCurrentPhaseB();
-  void fail();
+  const char* phaseName() const;
+  void fail(const char* detail);
   void restorePreviousCalibration();
 
   BLDCMotor& motor_;
@@ -65,6 +66,8 @@ class CooperativeAlignment {
   float middleAngle_;
   float observedCurrentA_;
   bool currentFinite_;
+  const char* failurePhase_;
+  const char* failureDetail_;
   float previousVoltageLimitV_;
   float previousElectricalZero_;
   Direction previousSensorDirection_;
