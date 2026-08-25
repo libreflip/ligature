@@ -273,6 +273,7 @@ class Controller {
   float targetMm_;
   float pressPercent_;
   float calibrationRadians_;
+  float calibrationStartAngleRad_;
   uint32_t operationStartedMs_;
   uint32_t deadlineMs_;
   uint32_t lastProgressMs_;

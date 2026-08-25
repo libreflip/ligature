@@ -37,6 +37,7 @@ Controller::Controller(const CommissionedConfig& config, LineSink& output)
       targetMm_(0.0F),
       pressPercent_(0.0F),
       calibrationRadians_(0.0F),
+      calibrationStartAngleRad_(0.0F),
       operationStartedMs_(0U),
       deadlineMs_(0U),
       lastProgressMs_(0U),
@@ -152,6 +153,7 @@ void Controller::reset(const Observation& observation,
   captureCount_ = 0U;
   captureTicks_ = 0U;
   calibrationRadians_ = 0.0F;
+  calibrationStartAngleRad_ = 0.0F;
   pressPercent_ = 0.0F;
   activeToken_[0] = '\0';
   runtimeModified_ = false;
@@ -614,6 +616,7 @@ void Controller::dispatch(const ParsedLine& parsed,
     ParsedLine travel = parsed;
     strcpy(travel.command, "M41");
     calibrationRadians_ = revolutions->value * kTwoPi;
+    calibrationStartAngleRad_ = observation.shaftAngleRad;
     state_ = State::Calibrating;
     strcpy(activeToken_, "M41");
     targetMm_ = positionMm(observation) +
@@ -727,8 +730,18 @@ void Controller::startHoming(const Observation& observation) {
   operationStartMm_ = observation.shaftAngleRad;
   operationStartedMs_ = observation.nowMs;
   lastProgressMs_ = observation.nowMs;
-  const float maximum = config_.maximumOperationSeconds;
-  deadlineMs_ = secondsToDeadline(maximum, observation);
+  const float maximumSeekDistance =
+      fabsf(config_.bottomLimitMm) + fabsf(config_.topLimitMm) + 5.0F;
+  const float phaseDistance = homingPhase_ == HomingPhase::Seek
+                                  ? maximumSeekDistance
+                                  : 5.0F;
+  const float phaseSpeed = homingPhase_ == HomingPhase::Seek
+                               ? config_.homingSpeedMmS
+                               : config_.pullOffSpeedMmS;
+  const float phaseSeconds =
+      fminf(phaseDistance / phaseSpeed + config_.startupAllowanceSeconds,
+            config_.maximumOperationSeconds);
+  deadlineMs_ = secondsToDeadline(phaseSeconds, observation);
   const float velocity = homingPhase_ == HomingPhase::Seek
                              ? config_.homingSpeedMmS
                              : -config_.pullOffSpeedMmS;
@@ -795,6 +808,7 @@ void Controller::cancel(const char* command, const bool emergency,
   }
   char cancelled[8];
   strcpy(cancelled, exclusiveOperationActive() ? activeCommand() : "NONE");
+  if (state_ == State::Calibrating) calibrationRadians_ = 0.0F;
   const bool trusted = positionTrusted() || state_ == State::Moving ||
                        state_ == State::TouchingDown ||
                        state_ == State::Holding || state_ == State::Ready;
@@ -974,6 +988,11 @@ void Controller::updateHoming(const Observation& observation) {
     commandPwmOff();
     homingPhase_ = HomingPhase::Release;
     operationStartMm_ = observation.shaftAngleRad;
+    const float releaseSeconds =
+        fminf(5.0F / config_.pullOffSpeedMmS +
+                  config_.startupAllowanceSeconds,
+              config_.maximumOperationSeconds);
+    deadlineMs_ = secondsToDeadline(releaseSeconds, observation);
     drive_ = {DriveMode::Velocity,
               -config_.pullOffSpeedMmS / config_.millimetresPerRadian,
               config_.pullOffSpeedMmS / config_.millimetresPerRadian,
@@ -984,6 +1003,11 @@ void Controller::updateHoming(const Observation& observation) {
     homeAngleRad_ = observation.shaftAngleRad;
     homingPhase_ = HomingPhase::PullOff;
     targetMm_ = config_.topLimitMm;
+    const float pullOffSeconds =
+        fminf(fabsf(config_.topLimitMm) / config_.pullOffSpeedMmS +
+                  config_.startupAllowanceSeconds + config_.settleSeconds,
+              config_.maximumOperationSeconds);
+    deadlineMs_ = secondsToDeadline(pullOffSeconds, observation);
     drive_ = {DriveMode::Position,
               homeAngleRad_ + config_.topLimitMm /
                                   config_.millimetresPerRadian,
@@ -1032,6 +1056,10 @@ void Controller::updateTravel(const Observation& observation) {
                 static_cast<uint32_t>(config_.settleSeconds * 1000.0F))) {
       const bool untrusted = state_ == State::MovingUntrusted;
       const bool calibration = state_ == State::Calibrating;
+      if (calibration) {
+        calibrationRadians_ =
+            observation.shaftAngleRad - calibrationStartAngleRad_;
+      }
       const char token[5] = {activeToken_[0], activeToken_[1],
                              activeToken_[2], activeToken_[3], '\0'};
       commandHold(observation);
@@ -1085,9 +1113,11 @@ void Controller::updateTouchdown(const Observation& observation) {
     return;
   }
   if (touchdownContactDetected_) {
-    if (fabsf(position - operationStartMm_) > config_.positionToleranceMm) {
+    if (fabsf(position - operationStartMm_) > config_.positionToleranceMm ||
+        settleHallTransitions_ != observation.hallTransitions) {
       operationStartMm_ = position;
       settleStartedMs_ = observation.nowMs;
+      settleHallTransitions_ = observation.hallTransitions;
     }
     if (!elapsed(observation.nowMs, settleStartedMs_,
                  static_cast<uint32_t>(config_.settleSeconds * 1000.0F))) {
@@ -1136,6 +1166,7 @@ void Controller::updateTouchdown(const Observation& observation) {
     drive_ = {DriveMode::Torque, -selectedCurrent, 0.0F, selectedCurrent};
     operationStartMm_ = position;
     settleStartedMs_ = observation.nowMs;
+    settleHallTransitions_ = observation.hallTransitions;
     touchdownContactDetected_ = true;
   }
 }
@@ -1166,6 +1197,7 @@ void Controller::failOperation(const char* reason,
                        state_ == State::TouchingDown || state_ == State::Holding;
   const char token[5] = {activeToken_[0], activeToken_[1], activeToken_[2],
                          activeToken_[3], '\0'};
+  if (state_ == State::Calibrating) calibrationRadians_ = 0.0F;
   commandPwmOff();
   enterIdle(trusted && state_ != State::Homing);
   emitError(token[0] == '\0' ? "OPERATION" : token, reason);
@@ -1175,6 +1207,7 @@ void Controller::failOperation(const char* reason,
 void Controller::hardFault(const char* reason,
                            const Observation& observation) {
   if (state_ == State::FaultTrusted || state_ == State::FaultUntrusted) return;
+  if (state_ == State::Calibrating) calibrationRadians_ = 0.0F;
   const bool trust = positionTrusted() && strcmp(reason, "HALL_INVALID") != 0 &&
                      strcmp(reason, "ENDSTOP_UNEXPECTED") != 0 &&
                      state_ != State::Homing;

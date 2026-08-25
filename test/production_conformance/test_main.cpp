@@ -278,6 +278,34 @@ int main() {
               "travel deadline emits one terminal failure"))
     return 1;
 
+  RecordingSink homingDeadlineOutput;
+  ligature::Controller homingDeadlineController(config, homingDeadlineOutput);
+  homingDeadlineController.reset(observation(0), true);
+  send(homingDeadlineController, "M3", observation(1));
+  send(homingDeadlineController, "G28", observation(2));
+  homingDeadlineController.tick(observation(11000, 0.0F));
+  if (!expect(homingDeadlineController.state() ==
+                  ligature::State::IdleUntrusted,
+              "homing seek uses its distance-derived deadline") ||
+      !expect(homingDeadlineOutput.lastContains(
+                  "error G28 REASON:HOMING_FAILED"),
+              "homing seek deadline emits a terminal failure"))
+    return 1;
+
+  RecordingSink releaseDeadlineOutput;
+  ligature::Controller releaseDeadlineController(config,
+                                                  releaseDeadlineOutput);
+  releaseDeadlineController.reset(observation(0), true);
+  send(releaseDeadlineController, "M3", observation(1));
+  send(releaseDeadlineController, "G28",
+       observation(2, 0.0F, 0.0F, 0.0F, true));
+  releaseDeadlineController.tick(
+      observation(1800, 0.0F, 0.0F, 0.0F, true));
+  if (!expect(releaseDeadlineController.state() ==
+                  ligature::State::IdleUntrusted,
+              "homing release uses its distance-derived deadline"))
+    return 1;
+
   RecordingSink obstructionOutput;
   ligature::Controller obstructionController(config, obstructionOutput);
   obstructionController.reset(observation(0), true);
@@ -311,6 +339,36 @@ int main() {
       !expect(touchdownLimitOutput.lastContains(
                   "error G30 REASON:TOUCHDOWN_FAILED"),
               "no-contact touchdown has a terminal failure"))
+    return 1;
+
+  RecordingSink touchdownSettleOutput;
+  ligature::Controller touchdownSettleController(config,
+                                                 touchdownSettleOutput);
+  touchdownSettleController.reset(observation(0), true);
+  if (!expect(makeReady(touchdownSettleController, 10U),
+              "touchdown settle test reaches ready"))
+    return 1;
+  send(touchdownSettleController, "G30 P40", observation(20, -0.5F));
+  touchdownSettleController.tick(
+      observation(150, -1.5F, -5.0F, 0.1F, false, 0.6F));
+  touchdownSettleController.tick(
+      observation(260, -1.5F, 0.0F, 0.6F, false, 0.6F));
+  touchdownSettleController.tick(
+      observation(370, -1.5F, 0.0F, 0.6F, false, 0.6F));
+  ligature::Observation touchdownTransition =
+      observation(400, -1.5F, 0.0F, 0.6F, false, 0.6F);
+  touchdownTransition.hallTransitions = 1U;
+  touchdownSettleController.tick(touchdownTransition);
+  touchdownTransition.nowMs = 430;
+  touchdownSettleController.tick(touchdownTransition);
+  if (!expect(touchdownSettleController.state() ==
+                  ligature::State::TouchingDown,
+              "Hall transition restarts touchdown settling"))
+    return 1;
+  touchdownTransition.nowMs = 460;
+  touchdownSettleController.tick(touchdownTransition);
+  if (!expect(touchdownSettleController.state() == ligature::State::Holding,
+              "touchdown succeeds after a Hall-quiet settle window"))
     return 1;
 
   RecordingSink captureBoundsOutput;
@@ -571,11 +629,16 @@ int main() {
   if (!expect(makeReady(calibrationController, 10U),
               "distance-calibration test reaches ready")) return 1;
   send(calibrationController, "M41 R-1", observation(20, -0.5F));
-  calibrationController.tick(observation(1400, -6.783185F));
-  calibrationController.tick(observation(1460, -6.783185F));
-  send(calibrationController, "M41 Z-5", observation(1470, -6.783185F));
-  if (!expect(calibrationOutput.lastContains("done M41 MM_PER_REV:5.000000"),
-              "distance calibration reports its volatile conversion"))
+  calibrationController.tick(observation(1350, -6.7F));
+  calibrationController.tick(observation(1410, -6.7F));
+  if (!calibrationOutput.lastContains("RADIANS:-6.200000")) {
+    fprintf(stderr, "FAIL: distance calibration reports measured shaft travel: %s\n",
+            calibrationOutput.lines.back().c_str());
+    return 1;
+  }
+  send(calibrationController, "M41 Z-5", observation(1415, -6.7F));
+  if (!expect(calibrationOutput.lastContains("done M41 MM_PER_REV:5.067085"),
+              "distance conversion uses measured rather than commanded travel"))
     return 1;
 
   puts("GREEN: production protocol/state-machine conformance passes");
