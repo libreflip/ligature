@@ -107,6 +107,7 @@ Observation observe() {
       controlDeadlineMissed,
       motor.current_sp,
       hall.transitionCount(),
+      hall.hallFailure(),
   };
 }
 

@@ -1298,6 +1298,20 @@ void Controller::hardFault(const char* reason,
     strcpy(z, "?");
   }
   if (strcmp(reason, "HALL_INVALID") == 0) {
+    const HallFailure& failure = observation.hallFailure;
+    if (failure.kind != HallFailureKind::None) {
+      const char* detail = failure.kind == HallFailureKind::RawState
+                               ? "RAW_STATE"
+                               : "SKIPPED_STATE";
+      emit("fault %s CANCELLED:%s STATE:FAULT TRUST:%d Z:%s "
+           "DETAIL:%s FROM:%d TO:%d HALL:%d TRANSITIONS:%lu",
+           reason, cancelled, trust ? 1 : 0, z, detail,
+           static_cast<int>(failure.fromState),
+           static_cast<int>(failure.toState),
+           static_cast<int>(observation.hallState),
+           static_cast<unsigned long>(observation.hallTransitions));
+      return;
+    }
     const bool rawStateInvalid =
         observation.hallState == 0 || observation.hallState == 7;
     const char* detail = rawStateInvalid ? "RAW_STATE" : "SEQUENCE";

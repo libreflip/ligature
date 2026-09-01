@@ -50,7 +50,8 @@ ligature::Observation observation(uint32_t now, float angle = 0.0F,
                                   bool endstop = false,
                                   float requestedCurrent = 0.0F) {
   return {now, angle, velocity, current, 0.0F, 1, endstop, true, true, false,
-          false, requestedCurrent, 0U};
+          false, requestedCurrent, 0U,
+          {ligature::HallFailureKind::None, -1, -1}};
 }
 
 void send(ligature::Controller& controller, const char* line,
@@ -576,19 +577,23 @@ int main() {
 
   ligature::Observation invalidHall = observation(21, -1.0F);
   invalidHall.hallValid = false;
-  invalidHall.hallState = 0;
+  invalidHall.hallState = 4;
   invalidHall.hallTransitions = 7U;
+  invalidHall.hallFailure = {ligature::HallFailureKind::RawState, 5, 7};
   if (!expectTravelFault(config, invalidHall, "HALL_INVALID",
                          ligature::State::FaultUntrusted,
-                         "DETAIL:RAW_STATE HALL:0 TRANSITIONS:7"))
+                         "DETAIL:RAW_STATE FROM:5 TO:7 HALL:4 TRANSITIONS:7"))
     return 1;
   ligature::Observation invalidHallSequence = observation(21, -1.0F);
   invalidHallSequence.hallValid = false;
   invalidHallSequence.hallState = 5;
   invalidHallSequence.hallTransitions = 19U;
+  invalidHallSequence.hallFailure = {
+      ligature::HallFailureKind::SkippedState, 5, 2};
   if (!expectTravelFault(config, invalidHallSequence, "HALL_INVALID",
                          ligature::State::FaultUntrusted,
-                         "DETAIL:SEQUENCE HALL:5 TRANSITIONS:19"))
+                         "DETAIL:SKIPPED_STATE FROM:5 TO:2 HALL:5 "
+                         "TRANSITIONS:19"))
     return 1;
   ligature::Observation clippedCurrent = observation(21, -1.0F);
   clippedCurrent.currentAdcClipped = true;

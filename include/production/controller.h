@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "production/hall_failure.h"
+
 namespace ligature {
 
 constexpr size_t kMaximumProductionLine = 96U;
@@ -105,6 +107,7 @@ struct Observation {
   bool controlDeadlineMissed;
   float requestedQCurrentA;
   uint32_t hallTransitions;
+  HallFailure hallFailure;
 };
 
 enum class DriveMode : uint8_t {
