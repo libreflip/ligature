@@ -67,8 +67,9 @@ bool makeReady(ligature::Controller& controller, const uint32_t startMs) {
   send(controller, "M3", observation(startMs));
   send(controller, "G28", observation(startMs + 1U));
   controller.tick(observation(startMs + 2U, 1.0F, 0.0F, 0.0F, true));
-  controller.tick(observation(startMs + 3U, 1.5F));
-  controller.tick(observation(startMs + 4U, -0.5F));
+  controller.tick(observation(startMs + 3U, 1.0F, 0.0F, 0.0F, true));
+  controller.tick(observation(startMs + 4U, 1.5F));
+  controller.tick(observation(startMs + 5U, -0.5F));
   return controller.state() == ligature::State::Ready;
 }
 
@@ -163,9 +164,77 @@ int main() {
       !expect(reversedHomingController.driveRequest().speedLimitRadS == 10.0F,
               "reversed homing keeps a positive speed limit"))
     return 1;
+  reversedHomingController.tick(
+      observation(3, -1.0F, 0.0F, 0.0F, true));
+  if (!expect(reversedHomingController.driveRequest().mode ==
+                  ligature::DriveMode::PwmOff,
+              "endstop contact requests an applied PWM-off cycle"))
+    return 1;
+  reversedHomingController.tick(
+      observation(4, -1.0F, 0.0F, 0.0F, true));
+  if (!expect(reversedHomingController.driveRequest().mode ==
+                  ligature::DriveMode::Velocity,
+              "homing release starts after the PWM-off cycle") ||
+      !expect(reversedHomingController.driveRequest().target == 3.0F,
+              "homing release reverses away from the endstop"))
+    return 1;
+
+  RecordingSink activeEndstopOutput;
+  ligature::Controller activeEndstopController(reversedAxisConfig,
+                                                activeEndstopOutput);
+  activeEndstopController.reset(observation(0, 0.0F, 0.0F, 0.0F, true),
+                                true);
+  send(activeEndstopController, "M3",
+       observation(1, 0.0F, 0.0F, 0.0F, true));
+  activeEndstopController.tick(
+      observation(2, 0.0F, 0.0F, 0.0F, true));
+  if (!expect(activeEndstopController.state() ==
+                  ligature::State::ArmedUntrusted,
+              "active endstop can remain armed for homing recovery") ||
+      !expect(activeEndstopController.driveRequest().mode ==
+                  ligature::DriveMode::PwmOff,
+              "arming on the endstop keeps PWM off"))
+    return 1;
+  send(activeEndstopController, "G28",
+       observation(3, 0.0F, 0.0F, 0.0F, true));
+  if (!expect(activeEndstopController.state() == ligature::State::Homing,
+              "G28 can recover from an already-active endstop") ||
+      !expect(activeEndstopController.driveRequest().mode ==
+                  ligature::DriveMode::PwmOff,
+              "active-endstop recovery starts with PWM off"))
+    return 1;
+
+  RecordingSink backoffConfigOutput;
+  ligature::CommissionedConfig backoffConfig = validConfig();
+  backoffConfig.topLimitMm = -5.0F;
+  backoffConfig.pullOffSpeedMmS = 10.0F;
+  ligature::Controller backoffConfigController(backoffConfig,
+                                                backoffConfigOutput);
+  backoffConfigController.reset(
+      observation(0, 0.0F, 0.0F, 0.0F, true), true);
+  if (!expect(backoffConfigController.state() ==
+                  ligature::State::IdleUntrusted,
+              "negative five millimetre top limit is valid"))
+    return 1;
+  send(backoffConfigController, "M3",
+       observation(1, 0.0F, 0.0F, 0.0F, true));
+  send(backoffConfigController, "G28",
+       observation(2, 0.0F, 0.0F, 0.0F, true));
+  backoffConfigController.tick(
+      observation(3, 0.0F, 0.0F, 0.0F, true));
+  backoffConfigController.tick(observation(4, 1.0F));
+  if (!expect(backoffConfigController.driveRequest().mode ==
+                  ligature::DriveMode::Position,
+              "released endstop starts the final pull-off") ||
+      !expect(backoffConfigController.driveRequest().target == -4.0F,
+              "final pull-off targets five millimetres below release") ||
+      !expect(backoffConfigController.driveRequest().speedLimitRadS == 10.0F,
+              "final pull-off uses the configured ten millimetres per second"))
+    return 1;
 
   send(controller, "G28", observation(100, -5.0F));
   controller.tick(observation(110, -4.0F, 0.0F, 0.0F, true));
+  controller.tick(observation(111, -4.0F, 0.0F, 0.0F, true));
   controller.tick(observation(120, -3.5F, 0.0F, 0.0F, false));
   controller.tick(observation(130, -5.5F));
   controller.tick(observation(200, -5.5F));
@@ -333,6 +402,8 @@ int main() {
   send(releaseDeadlineController, "M3", observation(1));
   send(releaseDeadlineController, "G28",
        observation(2, 0.0F, 0.0F, 0.0F, true));
+  releaseDeadlineController.tick(
+      observation(3, 0.0F, 0.0F, 0.0F, true));
   releaseDeadlineController.tick(
       observation(1800, 0.0F, 0.0F, 0.0F, true));
   if (!expect(releaseDeadlineController.state() ==

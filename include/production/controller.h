@@ -186,6 +186,7 @@ class Controller {
  private:
   enum class HomingPhase : uint8_t {
     Seek,
+    StopBeforeRelease,
     Release,
     PullOff,
   };
@@ -258,6 +259,7 @@ class Controller {
                              const Observation& observation) const;
   bool reachedDeadline(const Observation& observation) const;
   void updateHeartbeat(const Observation& observation);
+  void beginHomingRelease(const Observation& observation);
   void updateHoming(const Observation& observation);
   void updateTravel(const Observation& observation);
   void updateTouchdown(const Observation& observation);

@@ -46,12 +46,12 @@ constexpr CommissionedConfig kCommissionedConfig = {
     -1,          // liftAxisDirection (+1 motor angle raises Z, -1 lowers Z)
     0.795775F,   // millimetresPerRadian magnitude
     -100.0F,     // bottomLimitMm
-    -2.0F,       // topLimitMm
+    -5.0F,       // topLimitMm
     0.2F,        // positionToleranceMm
     20.0F,       // fastSpeedMmS
     5.0F,        // slowSpeedMmS -- provisional low-speed strategy seam
     10.0F,       // homingSpeedMmS
-    3.0F,        // pullOffSpeedMmS
+    10.0F,       // pullOffSpeedMmS
     1.5F,        // currentLimitA
     2.9F,        // maximumCurrentA -- provisional transient-current policy seam
     3.0F,        // voltageLimitV

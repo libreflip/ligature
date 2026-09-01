@@ -109,7 +109,7 @@ bool Controller::configurationValid() const {
          positiveFinite(config_.millimetresPerRadian) &&
          isfinite(config_.bottomLimitMm) && isfinite(config_.topLimitMm) &&
          config_.bottomLimitMm < config_.topLimitMm &&
-         config_.topLimitMm == -2.0F &&
+         config_.topLimitMm < 0.0F &&
          positiveFinite(config_.positionToleranceMm) &&
          positiveFinite(config_.fastSpeedMmS) &&
          config_.fastSpeedMmS <= config_.maximumSpeedMmS &&
@@ -493,7 +493,11 @@ void Controller::dispatch(const ParsedLine& parsed,
       emitError("M3", "CONFIG_INVALID");
     } else if (state_ == State::IdleUntrusted) {
       state_ = State::ArmedUntrusted;
-      commandHold(observation);
+      if (observation.endstopActive) {
+        commandPwmOff();
+      } else {
+        commandHold(observation);
+      }
       emitDone("M3", "STATE:ARMED TRUST:0");
     } else if (state_ == State::IdleTrusted) {
       state_ = State::Ready;
@@ -728,29 +732,27 @@ void Controller::startHoming(const Observation& observation) {
   }
   state_ = State::Homing;
   strcpy(activeToken_, "G28");
-  homingPhase_ = observation.endstopActive ? HomingPhase::Release
-                                           : HomingPhase::Seek;
+  homingPhase_ = observation.endstopActive
+                     ? HomingPhase::StopBeforeRelease
+                     : HomingPhase::Seek;
   operationStartMm_ = observation.shaftAngleRad;
   operationStartedMs_ = observation.nowMs;
   lastProgressMs_ = observation.nowMs;
+  if (homingPhase_ == HomingPhase::StopBeforeRelease) {
+    commandPwmOff();
+    emit("ok G28");
+    return;
+  }
   const float maximumSeekDistance =
       fabsf(config_.bottomLimitMm) + fabsf(config_.topLimitMm) + 5.0F;
-  const float phaseDistance = homingPhase_ == HomingPhase::Seek
-                                  ? maximumSeekDistance
-                                  : 5.0F;
-  const float phaseSpeed = homingPhase_ == HomingPhase::Seek
-                               ? config_.homingSpeedMmS
-                               : config_.pullOffSpeedMmS;
   const float phaseSeconds =
-      fminf(phaseDistance / phaseSpeed + config_.startupAllowanceSeconds,
+      fminf(maximumSeekDistance / config_.homingSpeedMmS +
+                config_.startupAllowanceSeconds,
             config_.maximumOperationSeconds);
   deadlineMs_ = secondsToDeadline(phaseSeconds, observation);
-  const float velocity = homingPhase_ == HomingPhase::Seek
-                             ? config_.homingSpeedMmS
-                             : -config_.pullOffSpeedMmS;
   drive_ = {DriveMode::Velocity,
-            velocity / signedMillimetresPerRadian(),
-            fabsf(velocity / config_.millimetresPerRadian),
+            config_.homingSpeedMmS / signedMillimetresPerRadian(),
+            config_.homingSpeedMmS / config_.millimetresPerRadian,
             config_.currentLimitA};
   emit("ok G28");
 }
@@ -894,7 +896,9 @@ void Controller::tick(const Observation& observation) {
     const char* reason = nullptr;
     if (!observation.hallValid) {
       reason = "HALL_INVALID";
-    } else if (observation.endstopActive && state_ != State::Homing) {
+    } else if (observation.endstopActive && state_ != State::Homing &&
+               !(state_ == State::ArmedUntrusted &&
+                 drive_.mode == DriveMode::PwmOff)) {
       reason = "ENDSTOP_UNEXPECTED";
     } else if (state_ == State::Ready && positionTrusted() &&
                (positionMm(observation) <
@@ -987,7 +991,25 @@ void Controller::transferCapture() {
   emit("done M121 COUNT:%u", static_cast<unsigned int>(captureCount_));
 }
 
+void Controller::beginHomingRelease(const Observation& observation) {
+  homingPhase_ = HomingPhase::Release;
+  operationStartMm_ = observation.shaftAngleRad;
+  const float releaseSeconds =
+      fminf(5.0F / config_.pullOffSpeedMmS +
+                config_.startupAllowanceSeconds,
+            config_.maximumOperationSeconds);
+  deadlineMs_ = secondsToDeadline(releaseSeconds, observation);
+  drive_ = {DriveMode::Velocity,
+            -config_.pullOffSpeedMmS / signedMillimetresPerRadian(),
+            config_.pullOffSpeedMmS / config_.millimetresPerRadian,
+            config_.currentLimitA};
+}
+
 void Controller::updateHoming(const Observation& observation) {
+  if (homingPhase_ == HomingPhase::StopBeforeRelease) {
+    beginHomingRelease(observation);
+    return;
+  }
   const float phaseDistance =
       fabsf(observation.shaftAngleRad - operationStartMm_) *
       config_.millimetresPerRadian;
@@ -1002,17 +1024,8 @@ void Controller::updateHoming(const Observation& observation) {
   }
   if (homingPhase_ == HomingPhase::Seek && observation.endstopActive) {
     commandPwmOff();
-    homingPhase_ = HomingPhase::Release;
+    homingPhase_ = HomingPhase::StopBeforeRelease;
     operationStartMm_ = observation.shaftAngleRad;
-    const float releaseSeconds =
-        fminf(5.0F / config_.pullOffSpeedMmS +
-                  config_.startupAllowanceSeconds,
-              config_.maximumOperationSeconds);
-    deadlineMs_ = secondsToDeadline(releaseSeconds, observation);
-    drive_ = {DriveMode::Velocity,
-              -config_.pullOffSpeedMmS / signedMillimetresPerRadian(),
-              config_.pullOffSpeedMmS / config_.millimetresPerRadian,
-              config_.currentLimitA};
     return;
   }
   if (homingPhase_ == HomingPhase::Release && !observation.endstopActive) {
