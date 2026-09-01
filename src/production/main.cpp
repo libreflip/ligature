@@ -3,8 +3,10 @@
 #include <math.h>
 
 #include "production/commissioned_config.h"
+#include "production/cooperative_alignment.h"
 #include "production/controller.h"
 #include "production/fixed_hall_sensor.h"
+#include "production/studio_policy.h"
 #include "serial_baud.h"
 
 namespace {
@@ -12,41 +14,28 @@ namespace {
 using ligature::Controller;
 using ligature::DriveMode;
 using ligature::DriveRequest;
+using ligature::AlignmentResult;
+using ligature::CooperativeAlignment;
 using ligature::LineSink;
 using ligature::Observation;
+using ligature::StudioAction;
 
-constexpr uint8_t kMotor0PwmA = 32;
-constexpr uint8_t kMotor0PwmB = 33;
-constexpr uint8_t kMotor0PwmC = 25;
-constexpr uint8_t kMotor1PwmA = 26;
-constexpr uint8_t kMotor1PwmB = 27;
-constexpr uint8_t kMotor1PwmC = 14;
-constexpr uint8_t kMotor1CurrentA = 35;
-constexpr uint8_t kMotor1CurrentB = 34;
-constexpr uint8_t kHallPinA = 23;
-constexpr uint8_t kHallPinB = 5;
-constexpr uint8_t kHallPinC = 13;
-constexpr uint8_t kMotorPolePairs = 4;
-constexpr float kSupplyVoltage = 24.0F;
-constexpr float kNominalShuntOhms = 0.01F;
-constexpr float kNominalAmplifierGain = 50.0F;
 constexpr uint8_t kSerialBytesPerLoop = 8U;
+constexpr uint16_t kAdcClipMargin = 8U;
 
-#ifndef LIGATURE_ENDSTOP_PIN
-constexpr int8_t kEndstopPin = -1;
-#else
-constexpr int8_t kEndstopPin = LIGATURE_ENDSTOP_PIN;
-#endif
+const ligature::CommissionedConfig& config = ligature::kCommissionedConfig;
 
-// Candidate values from geared-motor commissioning. They do not make the
-// assembled lift-axis configuration commissioned; see commissioned_config.h.
-constexpr float kStoredElectricalZero = 5.235988F;
-
-BLDCDriver3PWM driver(kMotor1PwmA, kMotor1PwmB, kMotor1PwmC);
-BLDCMotor motor(kMotorPolePairs);
-FixedHallSensor hall(kHallPinA, kHallPinB, kHallPinC, kMotorPolePairs);
-InlineCurrentSense currentSense(kNominalShuntOhms, kNominalAmplifierGain,
-                                kMotor1CurrentA, kMotor1CurrentB);
+BLDCDriver3PWM driver(config.hardware.motorPwmA, config.hardware.motorPwmB,
+                      config.hardware.motorPwmC);
+BLDCMotor motor(config.electrical.polePairs);
+FixedHallSensor hall(config.hardware.hallA, config.hardware.hallB,
+                     config.hardware.hallC, config.electrical.polePairs);
+InlineCurrentSense currentSense(
+    config.electrical.shuntOhms, config.electrical.amplifierGain,
+    config.hardware.currentA, config.hardware.currentB);
+Commander commander(Serial);
+CooperativeAlignment alignment(motor, hall, currentSense,
+                               config.electrical.alignmentVoltageV);
 
 class SerialSink : public LineSink {
  public:
@@ -59,16 +48,31 @@ bool driverInitialized = false;
 bool motorInitialized = false;
 bool currentSenseInitialized = false;
 bool motorActive = false;
-char lineBuffer[ligature::kMaximumProductionLine + 1U] = {};
+char lineBuffer[ligature::kMaximumProductionLine + 2U] = {};
 size_t lineLength = 0U;
 bool discardingLine = false;
 uint32_t previousLoopUs = 0U;
 bool controlDeadlineMissed = false;
 
+bool currentAdcClipped() {
+  if (!currentSenseInitialized) return false;
+  const uint16_t rawA = analogRead(config.hardware.currentA);
+  const uint16_t rawB = analogRead(config.hardware.currentB);
+  constexpr uint16_t kAdcMaximum = 4095U;
+  return rawA <= kAdcClipMargin || rawA >= kAdcMaximum - kAdcClipMargin ||
+         rawB <= kAdcClipMargin || rawB >= kAdcMaximum - kAdcClipMargin;
+}
+
 void holdUnusedChannelLow() {
-  digitalWrite(kMotor0PwmA, LOW);
-  digitalWrite(kMotor0PwmB, LOW);
-  digitalWrite(kMotor0PwmC, LOW);
+  digitalWrite(config.hardware.unusedPwmA, LOW);
+  digitalWrite(config.hardware.unusedPwmB, LOW);
+  digitalWrite(config.hardware.unusedPwmC, LOW);
+}
+
+bool endstopActive() {
+  if (config.hardware.endstopPin < 0) return false;
+  const bool low = digitalRead(config.hardware.endstopPin) == LOW;
+  return config.hardware.endstopActiveLow ? low : !low;
 }
 
 void allPwmOff() {
@@ -85,16 +89,25 @@ void IRAM_ATTR hallB() { hall.handleB(); }
 void IRAM_ATTR hallC() { hall.handleC(); }
 
 Observation observe() {
+  const float observedCurrent =
+      alignment.active() ? alignment.observedCurrentA() : motor.current.q;
   return {
       millis(),
       motor.shaft_angle,
       motor.shaft_velocity,
-      motor.current.q,
-      kEndstopPin >= 0 ? digitalRead(kEndstopPin) == LOW : false,
+      observedCurrent,
+      motor.voltage.q,
+      static_cast<int8_t>(hall.hallState()),
+      endstopActive(),
       hall.sequenceValid() && hall.electricSector() >= 0,
-      isfinite(motor.current.q) && isfinite(motor.current.d),
-      false,  // ADC clipping awaits the final current-fault policy/adapter.
+      alignment.active()
+          ? alignment.currentFinite()
+          : isfinite(motor.current.q) && isfinite(motor.current.d),
+      currentAdcClipped(),
       controlDeadlineMissed,
+      motor.current_sp,
+      hall.transitionCount(),
+      hall.hallFailure(),
   };
 }
 
@@ -112,14 +125,25 @@ void enableMotorAtCurrentAngle() {
 void applyDriveRequest(const DriveRequest& request) {
   switch (request.mode) {
     case DriveMode::PwmOff:
+      if (alignment.active()) alignment.abort();
       allPwmOff();
       return;
     case DriveMode::Alignment:
-      // Production alignment must be cooperative so M112 can interrupt every
-      // phase. The baseline exposes the core seam but fails this operation
-      // closed rather than calling blocking SimpleFOC initFOC().
-      allPwmOff();
-      controller.alignmentComplete(false, 0.0F, "UNKNOWN", observe());
+      if (alignment.active()) return;
+      if (!driverInitialized || !currentSenseInitialized ||
+          !motorInitialized) {
+        const char* detail = !driverInitialized
+                                 ? "DRIVER_INIT"
+                                 : !currentSenseInitialized
+                                       ? "CURRENT_SENSE_INIT"
+                                       : "MOTOR_INIT";
+        const AlignmentResult failed = {false, 0.0F, "UNKNOWN", -1, -1, -1,
+                                        0.0F, 0.0F, 0.0F, "START", detail,
+                                        0.0F};
+        controller.alignmentComplete(failed, observe());
+      } else if (!alignment.start(millis())) {
+        controller.alignmentComplete(alignment.result(), observe());
+      }
       return;
     case DriveMode::HoldAngle:
     case DriveMode::Position:
@@ -152,8 +176,69 @@ void applyDriveRequest(const DriveRequest& request) {
   }
 }
 
+void applyPositionSettleDeadband(const DriveRequest& request) {
+  if (!motorActive ||
+      (request.mode != DriveMode::Position &&
+       request.mode != DriveMode::HoldAngle)) {
+    return;
+  }
+  const float toleranceRad =
+      ligature::kCommissionedConfig.positionToleranceMm /
+      ligature::kCommissionedConfig.millimetresPerRadian;
+  if (!isfinite(toleranceRad) || toleranceRad <= 0.0F ||
+      fabsf(request.target - motor.shaft_angle) > toleranceRad) {
+    return;
+  }
+  motor.current_sp = 0.0F;
+  motor.shaft_velocity_sp = 0.0F;
+  motor.PID_velocity.reset();
+}
+
 void processLine() {
-  controller.acceptLine(lineBuffer, lineLength, observe());
+  if (lineLength != 0U && lineBuffer[lineLength - 1U] == '\r') {
+    --lineLength;
+  }
+  lineBuffer[lineLength] = '\0';
+  if (ligature::productionLookingLine(lineBuffer, lineLength)) {
+    motor.monitor_variables = 0U;
+    motor.monitor_downsample = 0U;
+    controller.acceptLine(lineBuffer, lineLength, observe());
+    lineLength = 0U;
+    return;
+  }
+
+  const ligature::StudioDecision decision = ligature::evaluateStudioLine(
+      lineBuffer, lineLength, controller.state(),
+      ligature::kCommissionedConfig);
+  if (decision.action == StudioAction::Reject) {
+    controller.acceptLine(lineBuffer, lineLength, observe());
+    lineLength = 0U;
+    return;
+  }
+
+  lineBuffer[lineLength] = '\n';
+  lineBuffer[lineLength + 1U] = '\0';
+  if (decision.action == StudioAction::CommanderGlobal) {
+    commander.run(lineBuffer);
+  } else {
+    if (decision.action == StudioAction::Target) {
+      float target = 0.0F;
+      if (!ligature::parseStudioValue(lineBuffer + 1U, target) ||
+          !controller.updateStudioTarget(target)) {
+        Serial.println("error STUDIO REASON:SOFT_LIMIT");
+        lineLength = 0U;
+        return;
+      }
+    }
+    commander.motor(&motor, lineBuffer + 1U);
+    if (decision.runtimeModified) {
+      if (lineBuffer[1] == 'L' && lineBuffer[2] == 'C') {
+        controller.updateRuntimeCurrentLimit(motor.current_limit);
+      } else {
+        controller.markRuntimeModified();
+      }
+    }
+  }
   lineLength = 0U;
 }
 
@@ -173,7 +258,8 @@ void serviceBoundedSerial() {
       continue;
     }
     if (discardingLine) continue;
-    if (lineLength < ligature::kMaximumProductionLine) {
+    if (lineLength < ligature::kMaximumProductionLine ||
+        (lineLength == ligature::kMaximumProductionLine && input == '\r')) {
       lineBuffer[lineLength++] = input;
     } else {
       discardingLine = true;
@@ -185,52 +271,64 @@ void configureMotor() {
   motor.linkSensor(&hall);
   motor.linkDriver(&driver);
   motor.linkCurrentSense(&currentSense);
-  motor.phase_resistance = 0.545F;
-  motor.phase_inductance = 0.000265F;
-  motor.axis_inductance = {0.000210F, 0.000265F};
-  motor.PID_current_q.P = 0.166504F;
-  motor.PID_current_q.I = 342.434F;
-  motor.PID_current_d.P = 0.131947F;
-  motor.PID_current_d.I = 342.434F;
-  motor.PID_current_q.output_ramp = 10000.0F;
-  motor.PID_current_d.output_ramp = 10000.0F;
-  motor.LPF_current_q.Tf = 0.000318F;
-  motor.LPF_current_d.Tf = 0.000318F;
-  motor.PID_velocity.P = 0.03F;
-  motor.PID_velocity.I = 0.05F;
-  motor.PID_velocity.D = 0.0F;
-  motor.PID_velocity.output_ramp = 30.0F;
-  motor.LPF_velocity.Tf = 0.02F;
-  motor.P_angle.P = 10.0F;
-  motor.P_angle.output_ramp = 100.0F;
+  motor.phase_resistance = config.tuning.phaseResistanceOhms;
+  motor.phase_inductance = config.tuning.phaseInductanceH;
+  motor.axis_inductance = {config.tuning.dAxisInductanceH,
+                           config.tuning.qAxisInductanceH};
+  motor.PID_current_q.P = config.tuning.currentQProportional;
+  motor.PID_current_q.I = config.tuning.currentQIntegral;
+  motor.PID_current_d.P = config.tuning.currentDProportional;
+  motor.PID_current_d.I = config.tuning.currentDIntegral;
+  motor.PID_current_q.output_ramp = config.tuning.currentOutputRamp;
+  motor.PID_current_d.output_ramp = config.tuning.currentOutputRamp;
+  motor.LPF_current_q.Tf = config.tuning.currentFilterSeconds;
+  motor.LPF_current_d.Tf = config.tuning.currentFilterSeconds;
+  motor.PID_velocity.P = config.tuning.velocityProportional;
+  motor.PID_velocity.I = config.tuning.velocityIntegral;
+  motor.PID_velocity.D = config.tuning.velocityDerivative;
+  motor.PID_velocity.output_ramp = config.tuning.velocityOutputRamp;
+  motor.LPF_velocity.Tf = config.tuning.velocityFilterSeconds;
+  motor.P_angle.P = config.tuning.angleProportional;
+  motor.P_angle.output_ramp = config.tuning.angleOutputRamp;
   motor.updateTorqueControlType(TorqueControlType::foc_current);
   motor.updateMotionControlType(MotionControlType::angle);
-  motor.updateVoltageLimit(ligature::kCommissionedConfig.voltageLimitV);
-  motor.updateCurrentLimit(ligature::kCommissionedConfig.currentLimitA);
-  motor.updateVelocityLimit(100.0F);
+  motor.updateVoltageLimit(config.voltageLimitV);
+  motor.updateCurrentLimit(config.currentLimitA);
+  motor.updateVelocityLimit(config.millimetresPerRadian > 0.0F
+                                ? config.maximumSpeedMmS /
+                                      config.millimetresPerRadian
+                                : 0.0F);
   motor.feed_forward_current = {0.0F, 0.0F};
   motor.feed_forward_voltage = {0.0F, 0.0F};
-  motor.sensor_direction = Direction::CCW;
-  motor.zero_electric_angle = kStoredElectricalZero;
+  motor.sensor_direction = config.electrical.sensorDirection > 0
+                               ? Direction::CW
+                               : Direction::CCW;
+  motor.zero_electric_angle = config.electrical.electricalZero;
+  currentSense.gain_a = config.electrical.currentGainA;
+  currentSense.gain_b = config.electrical.currentGainB;
+  currentSense.gain_c = config.electrical.currentGainC;
   currentSense.skip_align = true;
 }
 
 }  // namespace
 
 void setup() {
-  digitalWrite(kMotor0PwmA, LOW);
-  digitalWrite(kMotor0PwmB, LOW);
-  digitalWrite(kMotor0PwmC, LOW);
-  digitalWrite(kMotor1PwmA, LOW);
-  digitalWrite(kMotor1PwmB, LOW);
-  digitalWrite(kMotor1PwmC, LOW);
-  pinMode(kMotor0PwmA, OUTPUT);
-  pinMode(kMotor0PwmB, OUTPUT);
-  pinMode(kMotor0PwmC, OUTPUT);
-  pinMode(kMotor1PwmA, OUTPUT);
-  pinMode(kMotor1PwmB, OUTPUT);
-  pinMode(kMotor1PwmC, OUTPUT);
-  if (kEndstopPin >= 0) pinMode(kEndstopPin, INPUT_PULLUP);
+  digitalWrite(config.hardware.unusedPwmA, LOW);
+  digitalWrite(config.hardware.unusedPwmB, LOW);
+  digitalWrite(config.hardware.unusedPwmC, LOW);
+  digitalWrite(config.hardware.motorPwmA, LOW);
+  digitalWrite(config.hardware.motorPwmB, LOW);
+  digitalWrite(config.hardware.motorPwmC, LOW);
+  pinMode(config.hardware.unusedPwmA, OUTPUT);
+  pinMode(config.hardware.unusedPwmB, OUTPUT);
+  pinMode(config.hardware.unusedPwmC, OUTPUT);
+  pinMode(config.hardware.motorPwmA, OUTPUT);
+  pinMode(config.hardware.motorPwmB, OUTPUT);
+  pinMode(config.hardware.motorPwmC, OUTPUT);
+  if (config.hardware.endstopPin >= 0) {
+    pinMode(config.hardware.endstopPin,
+            config.hardware.endstopActiveLow ? INPUT_PULLUP : INPUT);
+  }
 
   hall.pullup = Pullup::USE_EXTERN;
   hall.init();
@@ -239,25 +337,29 @@ void setup() {
   Serial.begin(kSerialBaud);
   delay(100);
 
-  driver.voltage_power_supply = kSupplyVoltage;
-  driver.voltage_limit = ligature::kCommissionedConfig.maximumVoltageV;
+  driver.voltage_power_supply = config.electrical.supplyVoltageV;
+  driver.voltage_limit = config.maximumVoltageV;
   driverInitialized = driver.init();
   driver.disable();
   currentSense.linkDriver(&driver);
   if (driverInitialized) currentSenseInitialized = currentSense.init();
   configureMotor();
+  motor.useMonitoring(Serial);
+  motor.monitor_variables = 0U;
+  motor.monitor_downsample = 0U;
 
-  // BLDCMotor::init()/initFOC() are intentionally skipped while the compiled
-  // configuration is uncommissioned, so boot cannot align or move.
-  if (ligature::kCommissionedConfig.commissioned && driverInitialized &&
-      currentSenseInitialized) {
+  if (driverInitialized && currentSenseInitialized) {
     motorInitialized = motor.init() != 0;
     motor.disable();
-    if (motorInitialized) motorInitialized = motor.initFOC() != 0;
+  }
+  // Stored calibration makes initFOC motionless. An uncommissioned image does
+  // not call it; M40 remains the only operation allowed to align electrically.
+  if (ligature::kCommissionedConfig.commissioned && motorInitialized) {
+    motorInitialized = motor.initFOC() != 0;
     motor.disable();
   }
   allPwmOff();
-  controller.reset(observe(), currentSenseInitialized);
+  controller.reset(observe(), currentSenseInitialized && motorInitialized);
   Serial.printf(
       "boot APP:production STATE:%s PWM:OFF COMMISSIONED:%d "
       "DRIVER_INIT:%d CURRENT_SENSE_INIT:%d ENDSTOP_CONFIGURED:%d\n",
@@ -266,26 +368,37 @@ void setup() {
           : "IDLE",
       ligature::kCommissionedConfig.commissioned ? 1 : 0,
       driverInitialized ? 1 : 0, currentSenseInitialized ? 1 : 0,
-      kEndstopPin >= 0 ? 1 : 0);
+      config.hardware.endstopPin >= 0 ? 1 : 0);
 }
 
 void loop() {
   const uint32_t nowUs = micros();
   if (previousLoopUs != 0U) {
-    // This conservative adapter signal is disabled until the assembled-axis
-    // timing profile supplies a commissioned threshold.
-    controlDeadlineMissed = false;
+    controlDeadlineMissed =
+        static_cast<uint32_t>(nowUs - previousLoopUs) >
+        ligature::kCommissionedConfig.maximumControlPeriodUs;
   }
   previousLoopUs = nowUs;
 
   const DriveRequest before = controller.driveRequest();
   applyDriveRequest(before);
-  if (motorActive) {
+  if (before.mode == DriveMode::Alignment && alignment.active()) {
+    const CooperativeAlignment::Progress progress = alignment.service(millis());
+    if (progress == CooperativeAlignment::Progress::Passed ||
+        progress == CooperativeAlignment::Progress::Failed) {
+      controller.alignmentComplete(alignment.result(), observe());
+    }
+  } else if (motorActive) {
     motor.loopFOC();
     motor.move();
+    applyPositionSettleDeadband(before);
   }
   holdUnusedChannelLow();
   controller.tick(observe());
   applyDriveRequest(controller.driveRequest());
   serviceBoundedSerial();
+  if (!controller.exclusiveOperationActive() &&
+      motor.monitor_variables != 0U && motor.monitor_downsample != 0U) {
+    motor.monitor();
+  }
 }

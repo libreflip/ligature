@@ -21,8 +21,13 @@ void FixedHallSensor::init() {
   electricSector_ = sectorForState(hallState_);
   electricRotations_ = 0;
   pulsePeriodUs_ = 0U;
+  transitionCount_ = 0U;
   pulseTimestampUs_ = micros();
   sequenceValid_ = electricSector_ >= 0;
+  hallFailureKind_ = sequenceValid_ ? ligature::HallFailureKind::None
+                                    : ligature::HallFailureKind::RawState;
+  hallFailureFromState_ = -1;
+  hallFailureToState_ = sequenceValid_ ? -1 : hallState_;
 }
 
 void FixedHallSensor::enableInterrupts(void (*handleA)(), void (*handleB)(),
@@ -53,18 +58,30 @@ void FixedHallSensor::updateState() {
   const uint8_t newState = static_cast<uint8_t>(
       activeC_ + (activeB_ << 1) + (activeA_ << 2));
   if (newState == hallState_) return;
+  const uint8_t oldState = hallState_;
   const int8_t newSector = sectorForState(newState);
   const int8_t oldSector = electricSector_;
   hallState_ = newState;
   if (newSector < 0 || oldSector < 0) {
+    if (sequenceValid_) {
+      hallFailureKind_ = ligature::HallFailureKind::RawState;
+      hallFailureFromState_ = static_cast<int8_t>(oldState);
+      hallFailureToState_ = static_cast<int8_t>(newState);
+    }
     sequenceValid_ = false;
     return;
   }
   const uint8_t delta = static_cast<uint8_t>((newSector - oldSector + 6) % 6);
   if (delta != 1U && delta != 5U) {
+    if (sequenceValid_) {
+      hallFailureKind_ = ligature::HallFailureKind::SkippedState;
+      hallFailureFromState_ = static_cast<int8_t>(oldState);
+      hallFailureToState_ = static_cast<int8_t>(newState);
+    }
     sequenceValid_ = false;
     return;
   }
+  transitionCount_ = transitionCount_ + 1U;
 
   const Direction newDirection = delta == 1U ? Direction::CW : Direction::CCW;
   if (oldSector == 5 && newSector == 0) ++electricRotations_;
@@ -77,6 +94,21 @@ void FixedHallSensor::updateState() {
   pulseTimestampUs_ = now;
   direction = newDirection;
   oldDirection_ = newDirection;
+}
+
+uint32_t FixedHallSensor::transitionCount() const {
+  noInterrupts();
+  const uint32_t count = transitionCount_;
+  interrupts();
+  return count;
+}
+
+ligature::HallFailure FixedHallSensor::hallFailure() const {
+  noInterrupts();
+  const ligature::HallFailure failure = {
+      hallFailureKind_, hallFailureFromState_, hallFailureToState_};
+  interrupts();
+  return failure;
 }
 
 void FixedHallSensor::update() {

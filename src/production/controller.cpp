@@ -19,11 +19,15 @@ bool elapsed(const uint32_t now, const uint32_t start,
 
 bool isUpper(const char value) { return value >= 'A' && value <= 'Z'; }
 bool isDigit(const char value) { return value >= '0' && value <= '9'; }
+bool positiveFinite(const float value) {
+  return isfinite(value) && value > 0.0F;
+}
 
 }  // namespace
 
 Controller::Controller(const CommissionedConfig& config, LineSink& output)
-    : config_(config),
+    : compiledConfig_(config),
+      config_(config),
       output_(output),
       state_(State::CommissioningOnly),
       homingPhase_(HomingPhase::Seek),
@@ -33,12 +37,16 @@ Controller::Controller(const CommissionedConfig& config, LineSink& output)
       targetMm_(0.0F),
       pressPercent_(0.0F),
       calibrationRadians_(0.0F),
+      calibrationStartAngleRad_(0.0F),
       operationStartedMs_(0U),
       deadlineMs_(0U),
       lastProgressMs_(0U),
       settleStartedMs_(0U),
+      limitingStartedMs_(0U),
       saturationStartedMs_(0U),
+      settleHallTransitions_(0U),
       touchdownContactDetected_(false),
+      runtimeModified_(false),
       heartbeatIntervalMs_(0U),
       nextHeartbeatMs_(0U),
       activeToken_{},
@@ -51,27 +59,100 @@ Controller::Controller(const CommissionedConfig& config, LineSink& output)
       captureTicks_(0U) {}
 
 bool Controller::configurationValid() const {
-  return config_.commissioned && isfinite(config_.millimetresPerRadian) &&
-         config_.millimetresPerRadian > 0.0F &&
+  const ElectricalConfig& electrical = config_.electrical;
+  const TuningConfig& tuning = config_.tuning;
+  const bool thirdCurrentGainValid =
+      config_.hardware.currentC < 0
+          ? isfinite(electrical.currentGainC)
+          : isfinite(electrical.currentGainC) &&
+                electrical.currentGainC != 0.0F;
+  return config_.commissioned && electrical.polePairs > 0U &&
+         positiveFinite(electrical.supplyVoltageV) &&
+         positiveFinite(electrical.shuntOhms) &&
+         positiveFinite(electrical.amplifierGain) &&
+         positiveFinite(electrical.alignmentVoltageV) &&
+         electrical.alignmentVoltageV <= config_.maximumVoltageV &&
+         isfinite(electrical.electricalZero) &&
+         (electrical.sensorDirection == -1 ||
+          electrical.sensorDirection == 1) &&
+         isfinite(electrical.currentGainA) &&
+         electrical.currentGainA != 0.0F &&
+         isfinite(electrical.currentGainB) &&
+         electrical.currentGainB != 0.0F && thirdCurrentGainValid &&
+         positiveFinite(tuning.phaseResistanceOhms) &&
+         positiveFinite(tuning.phaseInductanceH) &&
+         positiveFinite(tuning.dAxisInductanceH) &&
+         positiveFinite(tuning.qAxisInductanceH) &&
+         isfinite(tuning.currentQProportional) &&
+         tuning.currentQProportional >= 0.0F &&
+         isfinite(tuning.currentQIntegral) &&
+         tuning.currentQIntegral >= 0.0F &&
+         isfinite(tuning.currentDProportional) &&
+         tuning.currentDProportional >= 0.0F &&
+         isfinite(tuning.currentDIntegral) &&
+         tuning.currentDIntegral >= 0.0F &&
+         positiveFinite(tuning.currentOutputRamp) &&
+         positiveFinite(tuning.currentFilterSeconds) &&
+         isfinite(tuning.velocityProportional) &&
+         tuning.velocityProportional >= 0.0F &&
+         isfinite(tuning.velocityIntegral) &&
+         tuning.velocityIntegral >= 0.0F &&
+         isfinite(tuning.velocityDerivative) &&
+         tuning.velocityDerivative >= 0.0F &&
+         positiveFinite(tuning.velocityOutputRamp) &&
+         positiveFinite(tuning.velocityFilterSeconds) &&
+         isfinite(tuning.angleProportional) &&
+         tuning.angleProportional >= 0.0F &&
+         positiveFinite(tuning.angleOutputRamp) &&
+         (config_.liftAxisDirection == -1 ||
+          config_.liftAxisDirection == 1) &&
+         positiveFinite(config_.millimetresPerRadian) &&
          isfinite(config_.bottomLimitMm) && isfinite(config_.topLimitMm) &&
          config_.bottomLimitMm < config_.topLimitMm &&
-         config_.topLimitMm == -2.0F && config_.positionToleranceMm > 0.0F &&
-         config_.fastSpeedMmS > 0.0F && config_.slowSpeedMmS > 0.0F &&
-         config_.homingSpeedMmS > 0.0F && config_.pullOffSpeedMmS > 0.0F &&
-         config_.currentLimitA > 0.0F &&
+         config_.topLimitMm < 0.0F &&
+         positiveFinite(config_.positionToleranceMm) &&
+         isfinite(config_.homingPullOffPositionMm) &&
+         config_.homingPullOffPositionMm > config_.bottomLimitMm &&
+         config_.homingPullOffPositionMm <=
+             config_.topLimitMm - config_.positionToleranceMm &&
+         positiveFinite(config_.fastSpeedMmS) &&
+         config_.fastSpeedMmS <= config_.maximumSpeedMmS &&
+         positiveFinite(config_.slowSpeedMmS) &&
+         config_.slowSpeedMmS <= config_.maximumSpeedMmS &&
+         positiveFinite(config_.calibrationSpeedMmS) &&
+         config_.calibrationSpeedMmS <= config_.maximumSpeedMmS &&
+         positiveFinite(config_.homingSpeedMmS) &&
+         config_.homingSpeedMmS <= config_.maximumSpeedMmS &&
+         positiveFinite(config_.pullOffSpeedMmS) &&
+         config_.pullOffSpeedMmS <= config_.maximumSpeedMmS &&
+         positiveFinite(config_.currentLimitA) &&
+         positiveFinite(config_.maximumCurrentA) &&
          config_.currentLimitA <= config_.maximumCurrentA &&
-         config_.voltageLimitV > 0.0F &&
+         positiveFinite(config_.voltageLimitV) &&
+         positiveFinite(config_.maximumVoltageV) &&
          config_.voltageLimitV <= config_.maximumVoltageV &&
-         config_.maximumSpeedMmS > 0.0F &&
-         config_.maximumOperationSeconds > 0.0F &&
-         config_.maximumPressCurrentA > 0.0F &&
+         positiveFinite(config_.maximumSpeedMmS) &&
+         positiveFinite(config_.maximumOperationSeconds) &&
+         config_.maximumControlPeriodUs > 0U &&
+         isfinite(config_.startupAllowanceSeconds) &&
+         config_.startupAllowanceSeconds >= 0.0F &&
+         positiveFinite(config_.settleSeconds) &&
+         positiveFinite(config_.progressDwellSeconds) &&
+         isfinite(config_.touchdownGraceSeconds) &&
+         config_.touchdownGraceSeconds >= 0.0F &&
+         positiveFinite(config_.touchdownDwellSeconds) &&
+         isfinite(config_.touchdownCurrentToleranceA) &&
+         config_.touchdownCurrentToleranceA >= 0.0F &&
+         positiveFinite(config_.maximumPressCurrentA) &&
          config_.maximumPressCurrentA <= config_.maximumCurrentA &&
+         isfinite(config_.defaultPressPercent) &&
          config_.defaultPressPercent >= 0.0F &&
          config_.defaultPressPercent <= 100.0F;
 }
 
 void Controller::reset(const Observation& observation,
                        const bool adcOffsetsValid) {
+  config_ = compiledConfig_;
   commandPwmOff();
   heartbeatIntervalMs_ = 0U;
   nextHeartbeatMs_ = 0U;
@@ -79,11 +160,45 @@ void Controller::reset(const Observation& observation,
   captureLimit_ = 0U;
   captureCount_ = 0U;
   captureTicks_ = 0U;
+  calibrationRadians_ = 0.0F;
+  calibrationStartAngleRad_ = 0.0F;
+  pressPercent_ = 0.0F;
+  activeToken_[0] = '\0';
+  runtimeModified_ = false;
+  limitingStartedMs_ = 0U;
+  settleHallTransitions_ = observation.hallTransitions;
   homeAngleRad_ = observation.shaftAngleRad;
   fault_[0] = '\0';
   state_ = configurationValid() && adcOffsetsValid
                ? State::IdleUntrusted
                : State::CommissioningOnly;
+}
+
+bool Controller::updateRuntimeCurrentLimit(const float currentLimitA) {
+  if (!isfinite(currentLimitA) || currentLimitA <= 0.0F ||
+      currentLimitA > config_.maximumCurrentA) {
+    return false;
+  }
+  config_.currentLimitA = currentLimitA;
+  if (drive_.mode != DriveMode::PwmOff &&
+      drive_.mode != DriveMode::Alignment) {
+    drive_.currentLimitA = currentLimitA;
+  }
+  runtimeModified_ = true;
+  return true;
+}
+
+bool Controller::updateStudioTarget(const float targetAngleRad) {
+  if (state_ != State::Ready || !isfinite(targetAngleRad)) return false;
+  const float targetMm =
+      (targetAngleRad - homeAngleRad_) * signedMillimetresPerRadian();
+  if (targetMm < config_.bottomLimitMm || targetMm > config_.topLimitMm) {
+    return false;
+  }
+  drive_ = {DriveMode::Position, targetAngleRad,
+            config_.fastSpeedMmS / config_.millimetresPerRadian,
+            config_.currentLimitA};
+  return true;
 }
 
 bool Controller::positionTrusted() const {
@@ -139,6 +254,7 @@ bool Controller::parseLine(const char* line, const size_t length,
   size_t position = 0U;
   size_t commandLength = 0U;
   if (line[0] == '?') {
+    parsed.command[0] = '?';
     commandLength = 1U;
     position = 1U;
   } else {
@@ -383,7 +499,11 @@ void Controller::dispatch(const ParsedLine& parsed,
       emitError("M3", "CONFIG_INVALID");
     } else if (state_ == State::IdleUntrusted) {
       state_ = State::ArmedUntrusted;
-      commandHold(observation);
+      if (observation.endstopActive) {
+        commandPwmOff();
+      } else {
+        commandHold(observation);
+      }
       emitDone("M3", "STATE:ARMED TRUST:0");
     } else if (state_ == State::IdleTrusted) {
       state_ = State::Ready;
@@ -391,8 +511,10 @@ void Controller::dispatch(const ParsedLine& parsed,
       emitDone("M3", "STATE:READY TRUST:1");
     } else if (state_ == State::ArmedUntrusted || state_ == State::Ready ||
                state_ == State::Holding) {
-      emitDone("M3", positionTrusted() ? "STATE:READY TRUST:1"
-                                       : "STATE:ARMED TRUST:0");
+      char fields[48];
+      snprintf(fields, sizeof(fields), "STATE:%s TRUST:%d", semanticState(),
+               positionTrusted() ? 1 : 0);
+      emitDone("M3", fields);
     } else {
       emitError("M3", "NOT_ARMED");
     }
@@ -467,6 +589,9 @@ void Controller::dispatch(const ParsedLine& parsed,
                  ? State::AligningCommissioningOnly
                  : State::AligningConfigured;
     strcpy(activeToken_, "M40");
+    operationStartedMs_ = observation.nowMs;
+    deadlineMs_ = secondsToDeadline(config_.maximumOperationSeconds,
+                                    observation);
     drive_ = {DriveMode::Alignment, 0.0F, 0.0F, config_.maximumCurrentA};
     emit("ok M40");
     return;
@@ -503,13 +628,15 @@ void Controller::dispatch(const ParsedLine& parsed,
     ParsedLine travel = parsed;
     strcpy(travel.command, "M41");
     calibrationRadians_ = revolutions->value * kTwoPi;
+    calibrationStartAngleRad_ = observation.shaftAngleRad;
     state_ = State::Calibrating;
     strcpy(activeToken_, "M41");
     targetMm_ = positionMm(observation) +
-                calibrationRadians_ * config_.millimetresPerRadian;
+                calibrationRadians_ * signedMillimetresPerRadian();
     operationStartMm_ = positionMm(observation);
     const float calibrationDuration =
-        fabsf(targetMm_ - operationStartMm_) / config_.slowSpeedMmS +
+        fabsf(targetMm_ - operationStartMm_) /
+            config_.calibrationSpeedMmS +
         config_.startupAllowanceSeconds + config_.settleSeconds;
     if (targetMm_ < config_.bottomLimitMm ||
         targetMm_ > config_.topLimitMm ||
@@ -526,7 +653,7 @@ void Controller::dispatch(const ParsedLine& parsed,
     deadlineMs_ = secondsToDeadline(calibrationDuration, observation);
     drive_ = {DriveMode::Position,
               observation.shaftAngleRad + calibrationRadians_,
-              config_.slowSpeedMmS / config_.millimetresPerRadian,
+              config_.calibrationSpeedMmS / config_.millimetresPerRadian,
               config_.currentLimitA};
     emit("ok M41");
     return;
@@ -592,13 +719,15 @@ void Controller::startTravel(const ParsedLine& parsed,
   operationStartedMs_ = observation.nowMs;
   lastProgressMs_ = observation.nowMs;
   settleStartedMs_ = 0U;
+  limitingStartedMs_ = 0U;
+  settleHallTransitions_ = observation.hallTransitions;
   deadlineMs_ = secondsToDeadline(duration, observation);
+  const float axisScale = signedMillimetresPerRadian();
   const float targetAngle = relative
-      ? observation.shaftAngleRad + target / config_.millimetresPerRadian
-      : homeAngleRad_ + target / config_.millimetresPerRadian;
+      ? observation.shaftAngleRad + target / axisScale
+      : homeAngleRad_ + target / axisScale;
   drive_ = {DriveMode::Position, targetAngle,
-            provisionalLowSpeedRequest(speed) /
-                config_.millimetresPerRadian,
+            speed / config_.millimetresPerRadian,
             config_.currentLimitA};
   emit("ok %s", parsed.command);
 }
@@ -610,19 +739,27 @@ void Controller::startHoming(const Observation& observation) {
   }
   state_ = State::Homing;
   strcpy(activeToken_, "G28");
-  homingPhase_ = observation.endstopActive ? HomingPhase::Release
-                                           : HomingPhase::Seek;
+  homingPhase_ = observation.endstopActive
+                     ? HomingPhase::StopBeforeRelease
+                     : HomingPhase::Seek;
   operationStartMm_ = observation.shaftAngleRad;
   operationStartedMs_ = observation.nowMs;
   lastProgressMs_ = observation.nowMs;
-  const float maximum = config_.maximumOperationSeconds;
-  deadlineMs_ = secondsToDeadline(maximum, observation);
-  const float velocity = homingPhase_ == HomingPhase::Seek
-                             ? config_.homingSpeedMmS
-                             : -config_.pullOffSpeedMmS;
+  if (homingPhase_ == HomingPhase::StopBeforeRelease) {
+    commandPwmOff();
+    emit("ok G28");
+    return;
+  }
+  const float maximumSeekDistance =
+      fabsf(config_.bottomLimitMm) + fabsf(config_.topLimitMm) + 5.0F;
+  const float phaseSeconds =
+      fminf(maximumSeekDistance / config_.homingSpeedMmS +
+                config_.startupAllowanceSeconds,
+            config_.maximumOperationSeconds);
+  deadlineMs_ = secondsToDeadline(phaseSeconds, observation);
   drive_ = {DriveMode::Velocity,
-            velocity / config_.millimetresPerRadian,
-            fabsf(velocity / config_.millimetresPerRadian),
+            config_.homingSpeedMmS / signedMillimetresPerRadian(),
+            config_.homingSpeedMmS / config_.millimetresPerRadian,
             config_.currentLimitA};
   emit("ok G28");
 }
@@ -662,14 +799,13 @@ void Controller::startTouchdown(const ParsedLine& parsed,
   touchdownContactDetected_ = false;
   const float seconds = (currentZ - config_.bottomLimitMm) /
                             config_.slowSpeedMmS +
-                        config_.startupAllowanceSeconds;
+                        config_.startupAllowanceSeconds +
+                        config_.settleSeconds;
   deadlineMs_ = secondsToDeadline(seconds, observation);
   const float current = config_.maximumPressCurrentA * pressPercent_ / 100.0F;
   drive_ = {DriveMode::Velocity,
-            -provisionalLowSpeedRequest(config_.slowSpeedMmS) /
-                config_.millimetresPerRadian,
-            provisionalLowSpeedRequest(config_.slowSpeedMmS) /
-                config_.millimetresPerRadian,
+            -config_.slowSpeedMmS / signedMillimetresPerRadian(),
+            config_.slowSpeedMmS / config_.millimetresPerRadian,
             current};
   emit("ok G30");
 }
@@ -684,6 +820,7 @@ void Controller::cancel(const char* command, const bool emergency,
   }
   char cancelled[8];
   strcpy(cancelled, exclusiveOperationActive() ? activeCommand() : "NONE");
+  if (state_ == State::Calibrating) calibrationRadians_ = 0.0F;
   const bool trusted = positionTrusted() || state_ == State::Moving ||
                        state_ == State::TouchingDown ||
                        state_ == State::Holding || state_ == State::Ready;
@@ -705,15 +842,18 @@ void Controller::cancel(const char* command, const bool emergency,
     commandHold(observation);
   }
   char fields[112];
+  char z[24];
+  if (positionTrusted()) {
+    snprintf(z, sizeof(z), "%.3f", positionMm(observation));
+  } else {
+    strcpy(z, "?");
+  }
   snprintf(fields, sizeof(fields), "CANCELLED:%s Z:%s STATE:%s TRUST:%d",
-           cancelled, positionTrusted() ? "KNOWN" : "?", semanticState(),
-           positionTrusted() ? 1 : 0);
+           cancelled, z, semanticState(), positionTrusted() ? 1 : 0);
   emitDone(command, fields);
 }
 
-void Controller::alignmentComplete(const bool passed,
-                                   const float electricalZero,
-                                   const char* sensorDirection,
+void Controller::alignmentComplete(const AlignmentResult& result,
                                    const Observation& observation) {
   if (state_ != State::AligningCommissioningOnly &&
       state_ != State::AligningConfigured) {
@@ -721,18 +861,38 @@ void Controller::alignmentComplete(const bool passed,
   }
   const bool commissioningOnly = state_ == State::AligningCommissioningOnly;
   commandPwmOff();
-  if (!passed || !isfinite(electricalZero)) {
+  const bool directionValid =
+      result.sensorDirection != nullptr &&
+      (strcmp(result.sensorDirection, "CW") == 0 ||
+       strcmp(result.sensorDirection, "CCW") == 0);
+  if (!result.passed || !isfinite(result.electricalZero) || !directionValid ||
+      !isfinite(result.currentGainA) || !isfinite(result.currentGainB) ||
+      !isfinite(result.currentGainC)) {
     state_ = commissioningOnly ? State::CommissioningOnly
                                : State::IdleUntrusted;
-    emitError("M40", "ALIGNMENT_FAILED");
+    const char* phase = result.failurePhase == nullptr
+                            ? "UNKNOWN"
+                            : result.failurePhase;
+    const char* detail = result.passed || result.failureDetail == nullptr
+                             ? "INVALID_RESULT"
+                             : result.failureDetail;
+    const float peakCurrent = isfinite(result.peakPhaseCurrentA)
+                                  ? result.peakPhaseCurrentA
+                                  : 0.0F;
+    emit("error M40 REASON:ALIGNMENT_FAILED PHASE:%s DETAIL:%s "
+         "PEAK_PHASE_CURRENT_A:%.3f",
+         phase, detail, peakCurrent);
     return;
   }
   state_ = commissioningOnly ? State::CommissioningOnly
                              : State::IdleUntrusted;
   homeAngleRad_ = observation.shaftAngleRad;
-  emit("done M40 ZERO_ELECTRICAL:%.6f SENSOR_DIRECTION:%s VOLATILE:1 "
+  emit("done M40 ZERO_ELECTRICAL:%.6f SENSOR_DIRECTION:%s "
+       "CURRENT_PINS:%d,%d,%d CURRENT_GAINS:%.6f,%.6f,%.6f VOLATILE:1 "
        "STATE:%s TRUST:0",
-       electricalZero, sensorDirection, semanticState());
+       result.electricalZero, result.sensorDirection, result.currentPinA,
+       result.currentPinB, result.currentPinC, result.currentGainA,
+       result.currentGainB, result.currentGainC, semanticState());
 }
 
 void Controller::tick(const Observation& observation) {
@@ -740,32 +900,35 @@ void Controller::tick(const Observation& observation) {
   if (exclusiveOperationActive() || state_ == State::Holding ||
       state_ == State::Ready || state_ == State::ArmedUntrusted ||
       state_ == State::ArmedOverridePending) {
+    const char* reason = nullptr;
     if (!observation.hallValid) {
-      hardFault("HALL_INVALID", observation);
-      updateCapture(observation, activeBefore);
-      updateHeartbeat(observation);
-      return;
+      reason = "HALL_INVALID";
+    } else if (observation.endstopActive && state_ != State::Homing &&
+               !(state_ == State::ArmedUntrusted &&
+                 drive_.mode == DriveMode::PwmOff)) {
+      reason = "ENDSTOP_UNEXPECTED";
+    } else if (state_ == State::Ready && positionTrusted() &&
+               (positionMm(observation) <
+                    config_.bottomLimitMm - config_.positionToleranceMm ||
+                positionMm(observation) >
+                    config_.topLimitMm + config_.positionToleranceMm)) {
+      reason = "SOFT_LIMIT";
+    } else if (observation.controlDeadlineMissed) {
+      reason = "CONTROL_DEADLINE";
+    } else if (state_ != State::AligningCommissioningOnly &&
+               state_ != State::AligningConfigured) {
+      reason = currentFaultReason(observation);
     }
-    if (observation.endstopActive && state_ != State::Homing) {
-      hardFault("ENDSTOP_UNEXPECTED", observation);
-      updateCapture(observation, activeBefore);
-      updateHeartbeat(observation);
-      return;
-    }
-    if (observation.controlDeadlineMissed) {
-      hardFault("CONTROL_DEADLINE", observation);
-      updateCapture(observation, activeBefore);
-      updateHeartbeat(observation);
-      return;
-    }
-    if (provisionalCurrentFault(observation)) {
-      hardFault(observation.currentAdcClipped ? "CURRENT_ADC_CLIPPED"
-                                              : "CURRENT_FEEDBACK",
-                observation);
-      updateCapture(observation, activeBefore);
-      updateHeartbeat(observation);
-      return;
-    }
+    if (handleSafetyFault(reason, observation, activeBefore)) return;
+  }
+
+  if ((state_ == State::AligningCommissioningOnly ||
+       state_ == State::AligningConfigured) &&
+      reachedDeadline(observation)) {
+    const AlignmentResult failed = {false, 0.0F, "UNKNOWN", -1, -1, -1,
+                                    0.0F, 0.0F, 0.0F, "CONTROLLER", "TIMEOUT",
+                                    fabsf(observation.qCurrentA)};
+    alignmentComplete(failed, observation);
   }
 
   switch (state_) {
@@ -805,7 +968,10 @@ void Controller::updateCapture(const Observation& observation,
                 observation.shaftAngleRad,
                 observation.velocityRadS,
                 drive_.target,
+                observation.requestedQCurrentA,
                 observation.qCurrentA,
+                observation.qVoltageV,
+                observation.hallState,
                 observation.endstopActive};
     }
   }
@@ -820,17 +986,37 @@ void Controller::transferCapture() {
   for (uint16_t index = 0U; index < captureCount_; ++index) {
     const CaptureSample& sample = capture_[index];
     emit("capture I:%u T_MS:%lu STATE_ID:%u Z:%.3f ANGLE:%.6f "
-         "VEL_RAD_S:%.3f TARGET:%.6f IQ:%.3f ENDSTOP:%d",
+         "VEL_RAD_S:%.3f TARGET:%.6f TARGET_IQ:%.3f IQ:%.3f UQ:%.3f "
+         "HALL:%d ENDSTOP:%d",
          static_cast<unsigned int>(index),
          static_cast<unsigned long>(sample.timestampMs),
          static_cast<unsigned int>(sample.state), sample.positionMm,
          sample.shaftAngleRad, sample.velocityRadS, sample.target,
-         sample.measuredCurrentA, sample.endstop ? 1 : 0);
+         sample.requestedCurrentA, sample.measuredCurrentA, sample.qVoltageV,
+         static_cast<int>(sample.hallState), sample.endstop ? 1 : 0);
   }
   emit("done M121 COUNT:%u", static_cast<unsigned int>(captureCount_));
 }
 
+void Controller::beginHomingRelease(const Observation& observation) {
+  homingPhase_ = HomingPhase::Release;
+  operationStartMm_ = observation.shaftAngleRad;
+  const float releaseSeconds =
+      fminf(5.0F / config_.pullOffSpeedMmS +
+                config_.startupAllowanceSeconds,
+            config_.maximumOperationSeconds);
+  deadlineMs_ = secondsToDeadline(releaseSeconds, observation);
+  drive_ = {DriveMode::Velocity,
+            -config_.pullOffSpeedMmS / signedMillimetresPerRadian(),
+            config_.pullOffSpeedMmS / config_.millimetresPerRadian,
+            config_.currentLimitA};
+}
+
 void Controller::updateHoming(const Observation& observation) {
+  if (homingPhase_ == HomingPhase::StopBeforeRelease) {
+    beginHomingRelease(observation);
+    return;
+  }
   const float phaseDistance =
       fabsf(observation.shaftAngleRad - operationStartMm_) *
       config_.millimetresPerRadian;
@@ -845,28 +1031,31 @@ void Controller::updateHoming(const Observation& observation) {
   }
   if (homingPhase_ == HomingPhase::Seek && observation.endstopActive) {
     commandPwmOff();
-    homingPhase_ = HomingPhase::Release;
+    homingPhase_ = HomingPhase::StopBeforeRelease;
     operationStartMm_ = observation.shaftAngleRad;
-    drive_ = {DriveMode::Velocity,
-              -config_.pullOffSpeedMmS / config_.millimetresPerRadian,
-              config_.pullOffSpeedMmS / config_.millimetresPerRadian,
-              config_.currentLimitA};
     return;
   }
   if (homingPhase_ == HomingPhase::Release && !observation.endstopActive) {
     homeAngleRad_ = observation.shaftAngleRad;
     homingPhase_ = HomingPhase::PullOff;
-    targetMm_ = config_.topLimitMm;
+    targetMm_ = config_.homingPullOffPositionMm;
+    const float pullOffSeconds =
+        fminf(fabsf(config_.homingPullOffPositionMm) /
+                      config_.pullOffSpeedMmS +
+                  config_.startupAllowanceSeconds + config_.settleSeconds,
+              config_.maximumOperationSeconds);
+    deadlineMs_ = secondsToDeadline(pullOffSeconds, observation);
     drive_ = {DriveMode::Position,
-              homeAngleRad_ + config_.topLimitMm /
-                                  config_.millimetresPerRadian,
+              homeAngleRad_ + config_.homingPullOffPositionMm /
+                                  signedMillimetresPerRadian(),
               config_.pullOffSpeedMmS / config_.millimetresPerRadian,
               config_.currentLimitA};
     return;
   }
   if (homingPhase_ == HomingPhase::PullOff) {
     const float z = positionMm(observation);
-    if (fabsf(z - config_.topLimitMm) <= config_.positionToleranceMm) {
+    if (fabsf(z - config_.homingPullOffPositionMm) <=
+        config_.positionToleranceMm) {
       commandHold(observation);
       state_ = State::Ready;
       char fields[80];
@@ -877,30 +1066,41 @@ void Controller::updateHoming(const Observation& observation) {
 }
 
 void Controller::updateTravel(const Observation& observation) {
+  const float axisScale = signedMillimetresPerRadian();
   const float position = state_ == State::MovingUntrusted
                              ? (observation.shaftAngleRad -
                                 (drive_.target - targetMm_ /
-                                                   config_.millimetresPerRadian)) *
-                                   config_.millimetresPerRadian
+                                                   axisScale)) *
+                                   axisScale
                              : positionMm(observation);
   if (state_ != State::MovingUntrusted &&
       (position < config_.bottomLimitMm - config_.positionToleranceMm ||
        position > config_.topLimitMm + config_.positionToleranceMm)) {
-    failOperation("MOVE_FAILED", observation);
+    failOperation("MOVE_FAILED", observation, "SOFT_LIMIT");
     return;
   }
   if (reachedDeadline(observation)) {
-    failOperation(state_ == State::Calibrating ? "CALIBRATION_FAILED"
-                                                : "MOVE_FAILED",
-                  observation);
+    if (state_ == State::Calibrating) {
+      failOperation("CALIBRATION_FAILED", observation, "TIMEOUT");
+    } else {
+      failOperation("MOVE_FAILED", observation, "TIMEOUT");
+    }
     return;
   }
   if (fabsf(position - targetMm_) <= config_.positionToleranceMm) {
-    if (settleStartedMs_ == 0U) settleStartedMs_ = observation.nowMs;
+    if (settleStartedMs_ == 0U ||
+        settleHallTransitions_ != observation.hallTransitions) {
+      settleStartedMs_ = observation.nowMs;
+      settleHallTransitions_ = observation.hallTransitions;
+    }
     if (elapsed(observation.nowMs, settleStartedMs_,
                 static_cast<uint32_t>(config_.settleSeconds * 1000.0F))) {
       const bool untrusted = state_ == State::MovingUntrusted;
       const bool calibration = state_ == State::Calibrating;
+      if (calibration) {
+        calibrationRadians_ =
+            observation.shaftAngleRad - calibrationStartAngleRad_;
+      }
       const char token[5] = {activeToken_[0], activeToken_[1],
                              activeToken_[2], activeToken_[3], '\0'};
       commandHold(observation);
@@ -914,24 +1114,40 @@ void Controller::updateTravel(const Observation& observation) {
                  semanticState(), positionTrusted() ? 1 : 0);
       }
       emitDone(token, fields);
+      return;
     }
   } else {
     settleStartedMs_ = 0U;
+    settleHallTransitions_ = observation.hallTransitions;
   }
 
   if (fabsf(position - operationStartMm_) >= config_.positionToleranceMm) {
     operationStartMm_ = position;
     lastProgressMs_ = observation.nowMs;
-  } else if (elapsed(observation.nowMs, operationStartedMs_,
-                     static_cast<uint32_t>(config_.startupAllowanceSeconds *
-                                           1000.0F)) &&
-             elapsed(observation.nowMs, lastProgressMs_,
-                     static_cast<uint32_t>(config_.progressDwellSeconds *
-                                           1000.0F)) &&
-             fabsf(observation.qCurrentA) >= config_.currentLimitA * 0.9F) {
-    failOperation(state_ == State::Calibrating ? "CALIBRATION_FAILED"
-                                                : "MOVE_FAILED",
-                  observation);
+    limitingStartedMs_ = 0U;
+  }
+  const bool currentLimited =
+      fabsf(observation.requestedQCurrentA) >= config_.currentLimitA * 0.9F;
+  if (!currentLimited) {
+    limitingStartedMs_ = 0U;
+  } else if (limitingStartedMs_ == 0U) {
+    limitingStartedMs_ = observation.nowMs;
+  }
+  if (elapsed(observation.nowMs, operationStartedMs_,
+              static_cast<uint32_t>(config_.startupAllowanceSeconds *
+                                    1000.0F)) &&
+      elapsed(observation.nowMs, lastProgressMs_,
+              static_cast<uint32_t>(config_.progressDwellSeconds * 1000.0F)) &&
+      limitingStartedMs_ != 0U &&
+      elapsed(observation.nowMs, limitingStartedMs_,
+              static_cast<uint32_t>(config_.progressDwellSeconds * 1000.0F))) {
+    if (state_ == State::Calibrating) {
+      failOperation("CALIBRATION_FAILED", observation,
+                    "CURRENT_LIMIT_NO_PROGRESS");
+    } else {
+      failOperation("MOVE_FAILED", observation,
+                    "CURRENT_LIMIT_NO_PROGRESS");
+    }
   }
 }
 
@@ -942,9 +1158,11 @@ void Controller::updateTouchdown(const Observation& observation) {
     return;
   }
   if (touchdownContactDetected_) {
-    if (fabsf(position - operationStartMm_) > config_.positionToleranceMm) {
+    if (fabsf(position - operationStartMm_) > config_.positionToleranceMm ||
+        settleHallTransitions_ != observation.hallTransitions) {
       operationStartMm_ = position;
       settleStartedMs_ = observation.nowMs;
+      settleHallTransitions_ = observation.hallTransitions;
     }
     if (!elapsed(observation.nowMs, settleStartedMs_,
                  static_cast<uint32_t>(config_.settleSeconds * 1000.0F))) {
@@ -961,6 +1179,7 @@ void Controller::updateTouchdown(const Observation& observation) {
   if (position < operationStartMm_ - config_.positionToleranceMm) {
     operationStartMm_ = position;
     lastProgressMs_ = observation.nowMs;
+    saturationStartedMs_ = 0U;
   }
   const float selectedCurrent = config_.maximumPressCurrentA *
                                 pressPercent_ / 100.0F;
@@ -968,15 +1187,31 @@ void Controller::updateTouchdown(const Observation& observation) {
   const bool graceComplete = elapsed(
       observation.nowMs, operationStartedMs_,
       static_cast<uint32_t>(config_.touchdownGraceSeconds * 1000.0F));
-  const bool saturated = fabsf(selectedCurrent - fabsf(observation.qCurrentA)) <=
-                         config_.touchdownCurrentToleranceA;
+  const bool requestedSaturation =
+      fabsf(selectedCurrent - fabsf(observation.requestedQCurrentA)) <=
+      config_.touchdownCurrentToleranceA;
+  const bool measuredSaturation =
+      fabsf(selectedCurrent - fabsf(observation.qCurrentA)) <=
+      config_.touchdownCurrentToleranceA;
+  const bool saturated = requestedSaturation && measuredSaturation;
+  if (!saturated) {
+    saturationStartedMs_ = 0U;
+  } else if (saturationStartedMs_ == 0U) {
+    saturationStartedMs_ = observation.nowMs;
+  }
   const bool noProgress = elapsed(
       observation.nowMs, lastProgressMs_,
       static_cast<uint32_t>(config_.touchdownDwellSeconds * 1000.0F));
-  if (graceComplete && madeInitialProgress && saturated && noProgress) {
+  const bool sustainedSaturation =
+      saturationStartedMs_ != 0U &&
+      elapsed(observation.nowMs, saturationStartedMs_,
+              static_cast<uint32_t>(config_.touchdownDwellSeconds * 1000.0F));
+  if (graceComplete && madeInitialProgress && sustainedSaturation &&
+      noProgress) {
     drive_ = {DriveMode::Torque, -selectedCurrent, 0.0F, selectedCurrent};
     operationStartMm_ = position;
     settleStartedMs_ = observation.nowMs;
+    settleHallTransitions_ = observation.hallTransitions;
     touchdownContactDetected_ = true;
   }
 }
@@ -985,39 +1220,70 @@ void Controller::updateHold(const Observation& observation) {
   const float position = positionMm(observation);
   if (position < config_.bottomLimitMm - config_.positionToleranceMm ||
       fabsf(position - operationStartMm_) > config_.positionToleranceMm) {
-    failOperation("HOLD_MOVED", observation);
+    hardFault("HOLD_MOVED", observation);
   }
 }
 
-bool Controller::provisionalCurrentFault(
+const char* Controller::currentFaultReason(
     const Observation& observation) const {
-  // Ticket 16 replaces this deliberately conservative immediate policy.
-  return !observation.currentFinite || observation.currentAdcClipped ||
-         !isfinite(observation.qCurrentA) ||
-         fabsf(observation.qCurrentA) >= config_.maximumCurrentA;
-}
-
-float Controller::provisionalLowSpeedRequest(const float requestedMmS) const {
-  // Ticket 17 replaces this direct request; no minimum-speed or open-loop
-  // fallback is hidden in the baseline.
-  return requestedMmS;
+  if (!observation.currentFinite || !isfinite(observation.qCurrentA)) {
+    return "CURRENT_FEEDBACK";
+  }
+  if (observation.currentAdcClipped) return "CURRENT_ADC_CLIPPED";
+  if (fabsf(observation.qCurrentA) > config_.maximumCurrentA) {
+    return "CURRENT_LIMIT";
+  }
+  return nullptr;
 }
 
 void Controller::failOperation(const char* reason,
-                               const Observation& observation) {
+                               const Observation& observation,
+                               const char* detail) {
   const bool trusted = state_ == State::Moving || state_ == State::Calibrating ||
                        state_ == State::TouchingDown || state_ == State::Holding;
+  const bool calibration = state_ == State::Calibrating;
+  const bool travel = state_ == State::Moving ||
+                      state_ == State::MovingUntrusted;
   const char token[5] = {activeToken_[0], activeToken_[1], activeToken_[2],
                          activeToken_[3], '\0'};
+  const float requestedRadians = calibrationRadians_;
+  const float movedRadians =
+      observation.shaftAngleRad - calibrationStartAngleRad_;
+  const float remainingRadians = requestedRadians - movedRadians;
+  const float axisScale = signedMillimetresPerRadian();
+  const float actualMm = state_ == State::MovingUntrusted
+                             ? (observation.shaftAngleRad -
+                                (drive_.target - targetMm_ / axisScale)) *
+                                   axisScale
+                             : positionMm(observation);
+  if (calibration) calibrationRadians_ = 0.0F;
   commandPwmOff();
   enterIdle(trusted && state_ != State::Homing);
-  emitError(token[0] == '\0' ? "OPERATION" : token, reason);
-  (void)observation;
+  if (calibration && detail != nullptr) {
+    emit("error %s REASON:%s DETAIL:%s REQUESTED_RAD:%.3f MOVED_RAD:%.3f "
+         "ERROR_RAD:%.3f IQ:%.3f REQUESTED_IQ:%.3f HALL:%d TRANSITIONS:%lu",
+         token[0] == '\0' ? "OPERATION" : token, reason, detail,
+         requestedRadians, movedRadians, remainingRadians,
+         observation.qCurrentA, observation.requestedQCurrentA,
+         static_cast<int>(observation.hallState),
+         static_cast<unsigned long>(observation.hallTransitions));
+  } else if (travel && detail != nullptr) {
+    emit("error %s REASON:%s DETAIL:%s TARGET_Z:%.3f ACTUAL_Z:%.3f "
+         "ERROR_MM:%.3f IQ:%.3f REQUESTED_IQ:%.3f HALL:%d TRANSITIONS:%lu",
+         token[0] == '\0' ? "OPERATION" : token, reason, detail, targetMm_,
+         actualMm, targetMm_ - actualMm, observation.qCurrentA,
+         observation.requestedQCurrentA,
+         static_cast<int>(observation.hallState),
+         static_cast<unsigned long>(observation.hallTransitions));
+  } else {
+    emitError(token[0] == '\0' ? "OPERATION" : token, reason);
+  }
 }
 
 void Controller::hardFault(const char* reason,
                            const Observation& observation) {
   if (state_ == State::FaultTrusted || state_ == State::FaultUntrusted) return;
+  if (state_ == State::Calibrating) calibrationRadians_ = 0.0F;
   const bool trust = positionTrusted() && strcmp(reason, "HALL_INVALID") != 0 &&
                      strcmp(reason, "ENDSTOP_UNEXPECTED") != 0 &&
                      state_ != State::Homing;
@@ -1025,9 +1291,50 @@ void Controller::hardFault(const char* reason,
   commandPwmOff();
   strncpy(fault_, reason, sizeof(fault_) - 1U);
   enterFault(trust);
-  emit("fault %s CANCELLED:%s STATE:FAULT TRUST:%d Z:%s", reason, cancelled,
-       trust ? 1 : 0, trust ? "KNOWN" : "?");
+  char z[24];
+  if (trust) {
+    snprintf(z, sizeof(z), "%.3f", positionMm(observation));
+  } else {
+    strcpy(z, "?");
+  }
+  if (strcmp(reason, "HALL_INVALID") == 0) {
+    const HallFailure& failure = observation.hallFailure;
+    if (failure.kind != HallFailureKind::None) {
+      const char* detail = failure.kind == HallFailureKind::RawState
+                               ? "RAW_STATE"
+                               : "SKIPPED_STATE";
+      emit("fault %s CANCELLED:%s STATE:FAULT TRUST:%d Z:%s "
+           "DETAIL:%s FROM:%d TO:%d HALL:%d TRANSITIONS:%lu",
+           reason, cancelled, trust ? 1 : 0, z, detail,
+           static_cast<int>(failure.fromState),
+           static_cast<int>(failure.toState),
+           static_cast<int>(observation.hallState),
+           static_cast<unsigned long>(observation.hallTransitions));
+      return;
+    }
+    const bool rawStateInvalid =
+        observation.hallState == 0 || observation.hallState == 7;
+    const char* detail = rawStateInvalid ? "RAW_STATE" : "SEQUENCE";
+    emit("fault %s CANCELLED:%s STATE:FAULT TRUST:%d Z:%s "
+         "DETAIL:%s HALL:%d TRANSITIONS:%lu",
+         reason, cancelled, trust ? 1 : 0, z, detail,
+         static_cast<int>(observation.hallState),
+         static_cast<unsigned long>(observation.hallTransitions));
+  } else {
+    emit("fault %s CANCELLED:%s STATE:FAULT TRUST:%d Z:%s", reason,
+         cancelled, trust ? 1 : 0, z);
+  }
   (void)observation;
+}
+
+bool Controller::handleSafetyFault(const char* reason,
+                                   const Observation& observation,
+                                   const bool activeBefore) {
+  if (reason == nullptr) return false;
+  hardFault(reason, observation);
+  updateCapture(observation, activeBefore);
+  updateHeartbeat(observation);
+  return true;
 }
 
 void Controller::commandPwmOff() {
@@ -1048,27 +1355,32 @@ void Controller::emitStatus(const Observation& observation,
   } else {
     strcpy(z, "?");
   }
-  const float velocity = observation.velocityRadS *
-                         config_.millimetresPerRadian;
+  const float velocity =
+      observation.velocityRadS * signedMillimetresPerRadian();
+  char press[16];
+  if (state_ == State::Holding || state_ == State::TouchingDown) {
+    snprintf(press, sizeof(press), "%.1f", pressPercent_);
+  } else {
+    strcpy(press, "?");
+  }
+  char current[24];
+  if (observation.currentFinite && isfinite(observation.qCurrentA)) {
+    snprintf(current, sizeof(current), "%.3f", observation.qCurrentA);
+  } else {
+    strcpy(current, "?");
+  }
   if (strcmp(prefix, "state") == 0) {
-    emit("state STATE:%s TRUST:%d Z:%s VEL:%.3f IQ:%.3f PRESS:%s "
-         "ENDSTOP:%d PWM:%s ACTIVE:%s FAULT:%s RUNTIME_MODIFIED:0",
-         semanticState(), trust ? 1 : 0, z, velocity,
-         isfinite(observation.qCurrentA) ? observation.qCurrentA : 0.0F,
-         state_ == State::Holding || state_ == State::TouchingDown
-             ? "SET"
-             : "?",
+    emit("state STATE:%s TRUST:%d Z:%s VEL:%.3f IQ:%s PRESS:%s "
+         "ENDSTOP:%d PWM:%s ACTIVE:%s FAULT:%s RUNTIME_MODIFIED:%d",
+         semanticState(), trust ? 1 : 0, z, velocity, current, press,
          observation.endstopActive ? 1 : 0,
          drive_.mode == DriveMode::PwmOff ? "OFF" : "ACTIVE",
-         activeCommand(), fault_[0] == '\0' ? "NONE" : fault_);
+         activeCommand(), fault_[0] == '\0' ? "NONE" : fault_,
+         runtimeModified_ ? 1 : 0);
   } else {
-    emit("status STATE:%s TRUST:%d Z:%s VEL:%.3f IQ:%.3f PRESS:%s "
+    emit("status STATE:%s TRUST:%d Z:%s VEL:%.3f IQ:%s PRESS:%s "
          "ACTIVE:%s FAULT:%s",
-         semanticState(), trust ? 1 : 0, z, velocity,
-         isfinite(observation.qCurrentA) ? observation.qCurrentA : 0.0F,
-         state_ == State::Holding || state_ == State::TouchingDown
-             ? "SET"
-             : "?",
+         semanticState(), trust ? 1 : 0, z, velocity, current, press,
          activeCommand(), fault_[0] == '\0' ? "NONE" : fault_);
   }
 }
@@ -1141,9 +1453,14 @@ const char* Controller::activeCommand() const {
   return exclusiveOperationActive() ? activeToken_ : "NONE";
 }
 
+float Controller::signedMillimetresPerRadian() const {
+  return static_cast<float>(config_.liftAxisDirection) *
+         config_.millimetresPerRadian;
+}
+
 float Controller::positionMm(const Observation& observation) const {
   return (observation.shaftAngleRad - homeAngleRad_) *
-         config_.millimetresPerRadian;
+         signedMillimetresPerRadian();
 }
 
 uint32_t Controller::secondsToDeadline(const float seconds,

@@ -3,19 +3,77 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "production/hall_failure.h"
+
 namespace ligature {
 
 constexpr size_t kMaximumProductionLine = 96U;
 constexpr size_t kMaximumResponseLine = 192U;
 
+struct HardwareConfig {
+  uint8_t unusedPwmA;
+  uint8_t unusedPwmB;
+  uint8_t unusedPwmC;
+  uint8_t motorPwmA;
+  uint8_t motorPwmB;
+  uint8_t motorPwmC;
+  uint8_t hallA;
+  uint8_t hallB;
+  uint8_t hallC;
+  int currentA;
+  int currentB;
+  int currentC;
+  int8_t endstopPin;
+  bool endstopActiveLow;
+};
+
+struct ElectricalConfig {
+  uint8_t polePairs;
+  float supplyVoltageV;
+  float shuntOhms;
+  float amplifierGain;
+  float alignmentVoltageV;
+  float electricalZero;
+  int8_t sensorDirection;
+  float currentGainA;
+  float currentGainB;
+  float currentGainC;
+};
+
+struct TuningConfig {
+  float phaseResistanceOhms;
+  float phaseInductanceH;
+  float dAxisInductanceH;
+  float qAxisInductanceH;
+  float currentQProportional;
+  float currentQIntegral;
+  float currentDProportional;
+  float currentDIntegral;
+  float currentOutputRamp;
+  float currentFilterSeconds;
+  float velocityProportional;
+  float velocityIntegral;
+  float velocityDerivative;
+  float velocityOutputRamp;
+  float velocityFilterSeconds;
+  float angleProportional;
+  float angleOutputRamp;
+};
+
 struct CommissionedConfig {
   bool commissioned;
+  HardwareConfig hardware;
+  ElectricalConfig electrical;
+  TuningConfig tuning;
+  int8_t liftAxisDirection;
   float millimetresPerRadian;
   float bottomLimitMm;
   float topLimitMm;
+  float homingPullOffPositionMm;
   float positionToleranceMm;
   float fastSpeedMmS;
   float slowSpeedMmS;
+  float calibrationSpeedMmS;
   float homingSpeedMmS;
   float pullOffSpeedMmS;
   float currentLimitA;
@@ -24,6 +82,7 @@ struct CommissionedConfig {
   float maximumVoltageV;
   float maximumSpeedMmS;
   float maximumOperationSeconds;
+  uint32_t maximumControlPeriodUs;
   float startupAllowanceSeconds;
   float settleSeconds;
   float progressDwellSeconds;
@@ -39,11 +98,16 @@ struct Observation {
   float shaftAngleRad;
   float velocityRadS;
   float qCurrentA;
+  float qVoltageV;
+  int8_t hallState;
   bool endstopActive;
   bool hallValid;
   bool currentFinite;
   bool currentAdcClipped;
   bool controlDeadlineMissed;
+  float requestedQCurrentA;
+  uint32_t hallTransitions;
+  HallFailure hallFailure;
 };
 
 enum class DriveMode : uint8_t {
@@ -60,6 +124,21 @@ struct DriveRequest {
   float target;
   float speedLimitRadS;
   float currentLimitA;
+};
+
+struct AlignmentResult {
+  bool passed;
+  float electricalZero;
+  const char* sensorDirection;
+  int currentPinA;
+  int currentPinB;
+  int currentPinC;
+  float currentGainA;
+  float currentGainB;
+  float currentGainC;
+  const char* failurePhase;
+  const char* failureDetail;
+  float peakPhaseCurrentA;
 };
 
 class LineSink {
@@ -98,18 +177,21 @@ class Controller {
 
   // Hardware adapters complete the explicitly supervised operations whose
   // electrical details are intentionally outside the platform-independent core.
-  void alignmentComplete(bool passed, float electricalZero,
-                         const char* sensorDirection,
+  void alignmentComplete(const AlignmentResult& result,
                          const Observation& observation);
 
   State state() const { return state_; }
   DriveRequest driveRequest() const { return drive_; }
+  void markRuntimeModified() { runtimeModified_ = true; }
+  bool updateRuntimeCurrentLimit(float currentLimitA);
+  bool updateStudioTarget(float targetAngleRad);
   bool positionTrusted() const;
   bool exclusiveOperationActive() const;
 
  private:
   enum class HomingPhase : uint8_t {
     Seek,
+    StopBeforeRelease,
     Release,
     PullOff,
   };
@@ -128,7 +210,10 @@ class Controller {
     float shaftAngleRad;
     float velocityRadS;
     float target;
+    float requestedCurrentA;
     float measuredCurrentA;
+    float qVoltageV;
+    int8_t hallState;
     bool endstop;
   };
 
@@ -158,8 +243,12 @@ class Controller {
                       const Observation& observation);
   void cancel(const char* command, bool emergency,
               const Observation& observation);
-  void failOperation(const char* reason, const Observation& observation);
+  void failOperation(const char* reason, const Observation& observation,
+                     const char* detail = nullptr);
   void hardFault(const char* reason, const Observation& observation);
+  bool handleSafetyFault(const char* reason,
+                         const Observation& observation,
+                         bool activeBefore);
   void commandPwmOff();
   void commandHold(const Observation& observation);
   void emitStatus(const Observation& observation, const char* prefix);
@@ -170,11 +259,13 @@ class Controller {
   void enterFault(bool trusted);
   const char* semanticState() const;
   const char* activeCommand() const;
+  float signedMillimetresPerRadian() const;
   float positionMm(const Observation& observation) const;
   uint32_t secondsToDeadline(float seconds,
                              const Observation& observation) const;
   bool reachedDeadline(const Observation& observation) const;
   void updateHeartbeat(const Observation& observation);
+  void beginHomingRelease(const Observation& observation);
   void updateHoming(const Observation& observation);
   void updateTravel(const Observation& observation);
   void updateTouchdown(const Observation& observation);
@@ -182,11 +273,9 @@ class Controller {
   void updateCapture(const Observation& observation, bool activeBefore);
   void transferCapture();
 
-  // These are replacement seams for open policy tickets 16 and 17. No other
-  // production logic depends on the provisional policy details.
-  bool provisionalCurrentFault(const Observation& observation) const;
-  float provisionalLowSpeedRequest(float requestedMmS) const;
+  const char* currentFaultReason(const Observation& observation) const;
 
+  const CommissionedConfig compiledConfig_;
   CommissionedConfig config_;
   LineSink& output_;
   State state_;
@@ -197,12 +286,16 @@ class Controller {
   float targetMm_;
   float pressPercent_;
   float calibrationRadians_;
+  float calibrationStartAngleRad_;
   uint32_t operationStartedMs_;
   uint32_t deadlineMs_;
   uint32_t lastProgressMs_;
   uint32_t settleStartedMs_;
+  uint32_t limitingStartedMs_;
   uint32_t saturationStartedMs_;
+  uint32_t settleHallTransitions_;
   bool touchdownContactDetected_;
+  bool runtimeModified_;
   uint32_t heartbeatIntervalMs_;
   uint32_t nextHeartbeatMs_;
   char activeToken_[5];
