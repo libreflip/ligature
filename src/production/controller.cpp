@@ -104,6 +104,8 @@ bool Controller::configurationValid() const {
          isfinite(tuning.angleProportional) &&
          tuning.angleProportional >= 0.0F &&
          positiveFinite(tuning.angleOutputRamp) &&
+         (config_.liftAxisDirection == -1 ||
+          config_.liftAxisDirection == 1) &&
          positiveFinite(config_.millimetresPerRadian) &&
          isfinite(config_.bottomLimitMm) && isfinite(config_.topLimitMm) &&
          config_.bottomLimitMm < config_.topLimitMm &&
@@ -183,7 +185,7 @@ bool Controller::updateRuntimeCurrentLimit(const float currentLimitA) {
 bool Controller::updateStudioTarget(const float targetAngleRad) {
   if (state_ != State::Ready || !isfinite(targetAngleRad)) return false;
   const float targetMm =
-      (targetAngleRad - homeAngleRad_) * config_.millimetresPerRadian;
+      (targetAngleRad - homeAngleRad_) * signedMillimetresPerRadian();
   if (targetMm < config_.bottomLimitMm || targetMm > config_.topLimitMm) {
     return false;
   }
@@ -620,7 +622,7 @@ void Controller::dispatch(const ParsedLine& parsed,
     state_ = State::Calibrating;
     strcpy(activeToken_, "M41");
     targetMm_ = positionMm(observation) +
-                calibrationRadians_ * config_.millimetresPerRadian;
+                calibrationRadians_ * signedMillimetresPerRadian();
     operationStartMm_ = positionMm(observation);
     const float calibrationDuration =
         fabsf(targetMm_ - operationStartMm_) / config_.slowSpeedMmS +
@@ -709,9 +711,10 @@ void Controller::startTravel(const ParsedLine& parsed,
   limitingStartedMs_ = 0U;
   settleHallTransitions_ = observation.hallTransitions;
   deadlineMs_ = secondsToDeadline(duration, observation);
+  const float axisScale = signedMillimetresPerRadian();
   const float targetAngle = relative
-      ? observation.shaftAngleRad + target / config_.millimetresPerRadian
-      : homeAngleRad_ + target / config_.millimetresPerRadian;
+      ? observation.shaftAngleRad + target / axisScale
+      : homeAngleRad_ + target / axisScale;
   drive_ = {DriveMode::Position, targetAngle,
             speed / config_.millimetresPerRadian,
             config_.currentLimitA};
@@ -746,7 +749,7 @@ void Controller::startHoming(const Observation& observation) {
                              ? config_.homingSpeedMmS
                              : -config_.pullOffSpeedMmS;
   drive_ = {DriveMode::Velocity,
-            velocity / config_.millimetresPerRadian,
+            velocity / signedMillimetresPerRadian(),
             fabsf(velocity / config_.millimetresPerRadian),
             config_.currentLimitA};
   emit("ok G28");
@@ -792,7 +795,7 @@ void Controller::startTouchdown(const ParsedLine& parsed,
   deadlineMs_ = secondsToDeadline(seconds, observation);
   const float current = config_.maximumPressCurrentA * pressPercent_ / 100.0F;
   drive_ = {DriveMode::Velocity,
-            -config_.slowSpeedMmS / config_.millimetresPerRadian,
+            -config_.slowSpeedMmS / signedMillimetresPerRadian(),
             config_.slowSpeedMmS / config_.millimetresPerRadian,
             current};
   emit("ok G30");
@@ -1007,7 +1010,7 @@ void Controller::updateHoming(const Observation& observation) {
               config_.maximumOperationSeconds);
     deadlineMs_ = secondsToDeadline(releaseSeconds, observation);
     drive_ = {DriveMode::Velocity,
-              -config_.pullOffSpeedMmS / config_.millimetresPerRadian,
+              -config_.pullOffSpeedMmS / signedMillimetresPerRadian(),
               config_.pullOffSpeedMmS / config_.millimetresPerRadian,
               config_.currentLimitA};
     return;
@@ -1023,7 +1026,7 @@ void Controller::updateHoming(const Observation& observation) {
     deadlineMs_ = secondsToDeadline(pullOffSeconds, observation);
     drive_ = {DriveMode::Position,
               homeAngleRad_ + config_.topLimitMm /
-                                  config_.millimetresPerRadian,
+                                  signedMillimetresPerRadian(),
               config_.pullOffSpeedMmS / config_.millimetresPerRadian,
               config_.currentLimitA};
     return;
@@ -1041,11 +1044,12 @@ void Controller::updateHoming(const Observation& observation) {
 }
 
 void Controller::updateTravel(const Observation& observation) {
+  const float axisScale = signedMillimetresPerRadian();
   const float position = state_ == State::MovingUntrusted
                              ? (observation.shaftAngleRad -
                                 (drive_.target - targetMm_ /
-                                                   config_.millimetresPerRadian)) *
-                                   config_.millimetresPerRadian
+                                                   axisScale)) *
+                                   axisScale
                              : positionMm(observation);
   if (state_ != State::MovingUntrusted &&
       (position < config_.bottomLimitMm - config_.positionToleranceMm ||
@@ -1267,8 +1271,8 @@ void Controller::emitStatus(const Observation& observation,
   } else {
     strcpy(z, "?");
   }
-  const float velocity = observation.velocityRadS *
-                         config_.millimetresPerRadian;
+  const float velocity =
+      observation.velocityRadS * signedMillimetresPerRadian();
   char press[16];
   if (state_ == State::Holding || state_ == State::TouchingDown) {
     snprintf(press, sizeof(press), "%.1f", pressPercent_);
@@ -1365,9 +1369,14 @@ const char* Controller::activeCommand() const {
   return exclusiveOperationActive() ? activeToken_ : "NONE";
 }
 
+float Controller::signedMillimetresPerRadian() const {
+  return static_cast<float>(config_.liftAxisDirection) *
+         config_.millimetresPerRadian;
+}
+
 float Controller::positionMm(const Observation& observation) const {
   return (observation.shaftAngleRad - homeAngleRad_) *
-         config_.millimetresPerRadian;
+         signedMillimetresPerRadian();
 }
 
 uint32_t Controller::secondsToDeadline(const float seconds,

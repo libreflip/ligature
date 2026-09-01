@@ -63,6 +63,7 @@ struct CommissionedConfig {
   HardwareConfig hardware;
   ElectricalConfig electrical;
   TuningConfig tuning;
+  int8_t liftAxisDirection;
   float millimetresPerRadian;
   float bottomLimitMm;
   float topLimitMm;
@@ -251,6 +252,7 @@ class Controller {
   void enterFault(bool trusted);
   const char* semanticState() const;
   const char* activeCommand() const;
+  float signedMillimetresPerRadian() const;
   float positionMm(const Observation& observation) const;
   uint32_t secondsToDeadline(float seconds,
                              const Observation& observation) const;

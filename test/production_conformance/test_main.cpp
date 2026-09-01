@@ -38,7 +38,7 @@ ligature::CommissionedConfig validConfig() {
       {0.5F, 0.0002F, 0.0002F, 0.0002F, 0.1F, 100.0F, 0.1F,
        100.0F, 10000.0F, 0.001F, 0.1F, 0.1F, 0.0F, 30.0F, 0.02F,
        10.0F, 100.0F},
-      1.0F, -100.0F, -2.0F, 0.2F, 20.0F, 5.0F, 10.0F, 3.0F,
+      1, 1.0F, -100.0F, -2.0F, 0.2F, 20.0F, 5.0F, 10.0F, 3.0F,
       1.5F, 2.9F, 3.0F, 24.0F, 50.0F, 60.0F, 2000U, 0.1F, 0.05F, 0.2F,
       0.1F, 0.1F, 0.05F, 1.5F, 50.0F,
   };
@@ -128,6 +128,40 @@ int main() {
   if (!expect(controller.state() == ligature::State::ArmedUntrusted,
               "untrusted move returns armed-untrusted") ||
       !expect(output.lastContains("done G1"), "move has one terminal"))
+    return 1;
+
+  RecordingSink reversedAxisOutput;
+  ligature::CommissionedConfig reversedAxisConfig = validConfig();
+  reversedAxisConfig.liftAxisDirection = -1;
+  ligature::Controller reversedAxisController(reversedAxisConfig,
+                                               reversedAxisOutput);
+  reversedAxisController.reset(observation(0), true);
+  send(reversedAxisController, "M3", observation(1));
+  send(reversedAxisController, "M52", observation(2));
+  send(reversedAxisController, "G1 D1 F1200", observation(3));
+  if (!expect(reversedAxisController.driveRequest().target == -1.0F,
+              "positive lift travel reverses the motor target") ||
+      !expect(reversedAxisController.driveRequest().speedLimitRadS == 20.0F,
+              "axis direction does not make the speed limit negative"))
+    return 1;
+  reversedAxisController.tick(observation(20, -1.0F));
+  reversedAxisController.tick(observation(80, -1.0F));
+  if (!expect(reversedAxisController.state() ==
+                  ligature::State::ArmedUntrusted,
+              "reversed positive lift travel completes") ||
+      !expect(reversedAxisOutput.lastContains("done G1 Z:1.000"),
+              "reversed motor travel reports positive lift displacement"))
+    return 1;
+
+  ligature::Controller reversedHomingController(reversedAxisConfig,
+                                                 reversedAxisOutput);
+  reversedHomingController.reset(observation(0), true);
+  send(reversedHomingController, "M3", observation(1));
+  send(reversedHomingController, "G28", observation(2));
+  if (!expect(reversedHomingController.driveRequest().target == -10.0F,
+              "upward homing reverses the motor velocity") ||
+      !expect(reversedHomingController.driveRequest().speedLimitRadS == 10.0F,
+              "reversed homing keeps a positive speed limit"))
     return 1;
 
   send(controller, "G28", observation(100, -5.0F));
@@ -597,6 +631,17 @@ int main() {
   if (!expect(invalidCalibrationController.state() ==
                   ligature::State::CommissioningOnly,
               "incomplete electrical calibration fails closed"))
+    return 1;
+
+  RecordingSink invalidAxisDirectionOutput;
+  ligature::CommissionedConfig invalidAxisDirection = validConfig();
+  invalidAxisDirection.liftAxisDirection = 0;
+  ligature::Controller invalidAxisDirectionController(
+      invalidAxisDirection, invalidAxisDirectionOutput);
+  invalidAxisDirectionController.reset(observation(0), true);
+  if (!expect(invalidAxisDirectionController.state() ==
+                  ligature::State::CommissioningOnly,
+              "invalid lift-axis direction fails closed"))
     return 1;
 
   RecordingSink alignmentTimeoutOutput;

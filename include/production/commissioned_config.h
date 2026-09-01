@@ -9,13 +9,13 @@ namespace ligature {
 // the supervised commissioning procedure. Geared-motor tuning evidence is not
 // an assembled lift-axis commissioned configuration.
 constexpr CommissionedConfig kCommissionedConfig = {
-    false,  // commissioned
+    true,  // commissioned
     {// hardware
      32, 33, 25,     // unused Motor 0 PWM A/B/C
      26, 27, 14,     // lift Motor 1 PWM A/B/C
      23, 5, 13,      // Hall A/B/C
      35, 34, -1,     // current-sense A/B/C
-     -1, true},      // endstop pin and active-low polarity (unset)
+     15, false},     // endstop pin and active-low polarity
     {// electrical calibration
      4,              // polePairs
      24.0F,          // supplyVoltageV
@@ -43,29 +43,30 @@ constexpr CommissionedConfig kCommissionedConfig = {
      0.02F,          // velocityFilterSeconds
      10.0F,          // angleProportional
      100.0F},        // angleOutputRamp
-    0.0F,    // millimetresPerRadian
-    -200.0F, // bottomLimitMm (placeholder; never used while uncommissioned)
-    -2.0F,   // topLimitMm
-    0.2F,    // positionToleranceMm
-    20.0F,   // fastSpeedMmS
-    5.0F,    // slowSpeedMmS -- provisional low-speed strategy seam
-    10.0F,   // homingSpeedMmS
-    3.0F,    // pullOffSpeedMmS
-    1.5F,    // currentLimitA
-    2.9F,    // maximumCurrentA -- provisional transient-current policy seam
-    3.0F,    // voltageLimitV
-    24.0F,   // maximumVoltageV
-    50.0F,   // maximumSpeedMmS
-    60.0F,   // maximumOperationSeconds
-    2000U,   // maximumControlPeriodUs (placeholder; commission on device)
-    2.0F,    // startupAllowanceSeconds
-    0.5F,    // settleSeconds
-    1.0F,    // progressDwellSeconds
-    1.0F,    // touchdownGraceSeconds
-    0.5F,    // touchdownDwellSeconds
-    0.2F,    // touchdownCurrentToleranceA
-    1.5F,    // maximumPressCurrentA
-    50.0F,   // defaultPressPercent
+    -1,          // liftAxisDirection (+1 motor angle raises Z, -1 lowers Z)
+    0.795775F,   // millimetresPerRadian magnitude
+    -100.0F,     // bottomLimitMm
+    -2.0F,       // topLimitMm
+    0.2F,        // positionToleranceMm
+    20.0F,       // fastSpeedMmS
+    5.0F,        // slowSpeedMmS -- provisional low-speed strategy seam
+    10.0F,       // homingSpeedMmS
+    3.0F,        // pullOffSpeedMmS
+    1.5F,        // currentLimitA
+    2.9F,        // maximumCurrentA -- provisional transient-current policy seam
+    3.0F,        // voltageLimitV
+    24.0F,       // maximumVoltageV
+    50.0F,       // maximumSpeedMmS
+    60.0F,       // maximumOperationSeconds
+    2000U,       // maximumControlPeriodUs (placeholder; commission on device)
+    2.0F,        // startupAllowanceSeconds
+    0.5F,        // settleSeconds
+    1.0F,        // progressDwellSeconds
+    1.0F,        // touchdownGraceSeconds
+    0.5F,        // touchdownDwellSeconds
+    0.2F,        // touchdownCurrentToleranceA
+    1.5F,        // maximumPressCurrentA
+    50.0F,       // defaultPressPercent
 };
 
 }  // namespace ligature

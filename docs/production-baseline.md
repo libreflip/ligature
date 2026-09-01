@@ -36,11 +36,11 @@ fields. Alignment uses its fixed voltage ceiling and ignores live current
 limit, clipping, and feedback-validity faults while active. Its settled
 current-sense samples must still yield a valid channel and polarity mapping.
 Normal operation retains immediate current and ADC-clipping faults. The single
-commissioned configuration owns the pins, electrical calibration,
-current-sense mapping and gains, tuning profile, and motion limits. The
-normal-operation current-fault rule and direct Hall-feedback speed request are
-the accepted issue #21 policies. Existing Hall, smoke-test, and geared-motor
-evidence still does not validate the assembled lift axis.
+commissioned configuration owns the pins, lift-axis direction, electrical
+calibration, current-sense mapping and gains, tuning profile, and motion limits.
+The normal-operation current-fault rule and direct Hall-feedback speed request
+are the accepted issue #21 policies. Existing Hall, smoke-test, and
+geared-motor evidence still does not validate the assembled lift axis.
 
 ## Offline conformance
 
