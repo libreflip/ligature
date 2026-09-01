@@ -76,7 +76,8 @@ bool makeReady(ligature::Controller& controller, const uint32_t startMs) {
 bool expectTravelFault(const ligature::CommissionedConfig& config,
                        ligature::Observation fault,
                        const char* reason,
-                       const ligature::State expectedState) {
+                       const ligature::State expectedState,
+                       const char* diagnostic = nullptr) {
   RecordingSink output;
   ligature::Controller controller(config, output);
   controller.reset(observation(0), true);
@@ -85,8 +86,11 @@ bool expectTravelFault(const ligature::CommissionedConfig& config,
   controller.tick(fault);
   const std::string expected = std::string("fault ") + reason +
                                " CANCELLED:G1";
-  return expect(controller.state() == expectedState, reason) &&
-         expect(output.lastContains(expected.c_str()), reason);
+  const bool faulted = expect(controller.state() == expectedState, reason) &&
+                       expect(output.lastContains(expected.c_str()), reason);
+  return diagnostic == nullptr
+             ? faulted
+             : faulted && expect(output.lastContains(diagnostic), diagnostic);
 }
 
 }  // namespace
@@ -550,8 +554,19 @@ int main() {
 
   ligature::Observation invalidHall = observation(21, -1.0F);
   invalidHall.hallValid = false;
+  invalidHall.hallState = 0;
+  invalidHall.hallTransitions = 7U;
   if (!expectTravelFault(config, invalidHall, "HALL_INVALID",
-                         ligature::State::FaultUntrusted))
+                         ligature::State::FaultUntrusted,
+                         "DETAIL:RAW_STATE HALL:0 TRANSITIONS:7"))
+    return 1;
+  ligature::Observation invalidHallSequence = observation(21, -1.0F);
+  invalidHallSequence.hallValid = false;
+  invalidHallSequence.hallState = 5;
+  invalidHallSequence.hallTransitions = 19U;
+  if (!expectTravelFault(config, invalidHallSequence, "HALL_INVALID",
+                         ligature::State::FaultUntrusted,
+                         "DETAIL:SEQUENCE HALL:5 TRANSITIONS:19"))
     return 1;
   ligature::Observation clippedCurrent = observation(21, -1.0F);
   clippedCurrent.currentAdcClipped = true;

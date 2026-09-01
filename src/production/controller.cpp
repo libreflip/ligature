@@ -1260,8 +1260,19 @@ void Controller::hardFault(const char* reason,
   } else {
     strcpy(z, "?");
   }
-  emit("fault %s CANCELLED:%s STATE:FAULT TRUST:%d Z:%s", reason, cancelled,
-       trust ? 1 : 0, z);
+  if (strcmp(reason, "HALL_INVALID") == 0) {
+    const bool rawStateInvalid =
+        observation.hallState == 0 || observation.hallState == 7;
+    const char* detail = rawStateInvalid ? "RAW_STATE" : "SEQUENCE";
+    emit("fault %s CANCELLED:%s STATE:FAULT TRUST:%d Z:%s "
+         "DETAIL:%s HALL:%d TRANSITIONS:%lu",
+         reason, cancelled, trust ? 1 : 0, z, detail,
+         static_cast<int>(observation.hallState),
+         static_cast<unsigned long>(observation.hallTransitions));
+  } else {
+    emit("fault %s CANCELLED:%s STATE:FAULT TRUST:%d Z:%s", reason,
+         cancelled, trust ? 1 : 0, z);
+  }
   (void)observation;
 }
 
