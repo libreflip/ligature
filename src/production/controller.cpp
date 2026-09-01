@@ -1080,9 +1080,11 @@ void Controller::updateTravel(const Observation& observation) {
     return;
   }
   if (reachedDeadline(observation)) {
-    failOperation(state_ == State::Calibrating ? "CALIBRATION_FAILED"
-                                                : "MOVE_FAILED",
-                  observation);
+    if (state_ == State::Calibrating) {
+      failOperation("CALIBRATION_FAILED", observation, "TIMEOUT");
+    } else {
+      failOperation("MOVE_FAILED", observation);
+    }
     return;
   }
   if (fabsf(position - targetMm_) <= config_.positionToleranceMm) {
@@ -1139,9 +1141,12 @@ void Controller::updateTravel(const Observation& observation) {
       limitingStartedMs_ != 0U &&
       elapsed(observation.nowMs, limitingStartedMs_,
               static_cast<uint32_t>(config_.progressDwellSeconds * 1000.0F))) {
-    failOperation(state_ == State::Calibrating ? "CALIBRATION_FAILED"
-                                                : "MOVE_FAILED",
-                  observation);
+    if (state_ == State::Calibrating) {
+      failOperation("CALIBRATION_FAILED", observation,
+                    "CURRENT_LIMIT_NO_PROGRESS");
+    } else {
+      failOperation("MOVE_FAILED", observation);
+    }
   }
 }
 
@@ -1231,16 +1236,31 @@ const char* Controller::currentFaultReason(
 }
 
 void Controller::failOperation(const char* reason,
-                               const Observation& observation) {
+                               const Observation& observation,
+                               const char* detail) {
   const bool trusted = state_ == State::Moving || state_ == State::Calibrating ||
                        state_ == State::TouchingDown || state_ == State::Holding;
+  const bool calibration = state_ == State::Calibrating;
   const char token[5] = {activeToken_[0], activeToken_[1], activeToken_[2],
                          activeToken_[3], '\0'};
-  if (state_ == State::Calibrating) calibrationRadians_ = 0.0F;
+  const float requestedRadians = calibrationRadians_;
+  const float movedRadians =
+      observation.shaftAngleRad - calibrationStartAngleRad_;
+  const float remainingRadians = requestedRadians - movedRadians;
+  if (calibration) calibrationRadians_ = 0.0F;
   commandPwmOff();
   enterIdle(trusted && state_ != State::Homing);
-  emitError(token[0] == '\0' ? "OPERATION" : token, reason);
-  (void)observation;
+  if (calibration && detail != nullptr) {
+    emit("error %s REASON:%s DETAIL:%s REQUESTED_RAD:%.3f MOVED_RAD:%.3f "
+         "ERROR_RAD:%.3f IQ:%.3f REQUESTED_IQ:%.3f HALL:%d TRANSITIONS:%lu",
+         token[0] == '\0' ? "OPERATION" : token, reason, detail,
+         requestedRadians, movedRadians, remainingRadians,
+         observation.qCurrentA, observation.requestedQCurrentA,
+         static_cast<int>(observation.hallState),
+         static_cast<unsigned long>(observation.hallTransitions));
+  } else {
+    emitError(token[0] == '\0' ? "OPERATION" : token, reason);
+  }
 }
 
 void Controller::hardFault(const char* reason,

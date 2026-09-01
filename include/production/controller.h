@@ -240,7 +240,8 @@ class Controller {
                       const Observation& observation);
   void cancel(const char* command, bool emergency,
               const Observation& observation);
-  void failOperation(const char* reason, const Observation& observation);
+  void failOperation(const char* reason, const Observation& observation,
+                     const char* detail = nullptr);
   void hardFault(const char* reason, const Observation& observation);
   bool handleSafetyFault(const char* reason,
                          const Observation& observation,

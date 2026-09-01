@@ -803,6 +803,53 @@ int main() {
               "M41 uses its dedicated twenty millimetres per second speed"))
     return 1;
 
+  RecordingSink calibrationTimeoutOutput;
+  ligature::Controller calibrationTimeoutController(config,
+                                                     calibrationTimeoutOutput);
+  calibrationTimeoutController.reset(observation(0), true);
+  if (!expect(makeReady(calibrationTimeoutController, 10U),
+              "calibration-timeout test reaches ready"))
+    return 1;
+  send(calibrationTimeoutController, "M41 R-1", observation(20, -0.5F));
+  ligature::Observation calibrationTimeout =
+      observation(1500, -3.5F, 0.0F, 0.3F, false, 0.4F);
+  calibrationTimeout.hallState = 5;
+  calibrationTimeout.hallTransitions = 17U;
+  calibrationTimeoutController.tick(calibrationTimeout);
+  if (!calibrationTimeoutOutput.lastContains(
+          "error M41 REASON:CALIBRATION_FAILED DETAIL:TIMEOUT "
+          "REQUESTED_RAD:-6.283 MOVED_RAD:-3.000 ERROR_RAD:-3.283 "
+          "IQ:0.300 REQUESTED_IQ:0.400 HALL:5 TRANSITIONS:17")) {
+    fprintf(stderr, "FAIL: M41 timeout diagnostic: %s\n",
+            calibrationTimeoutOutput.lines.back().c_str());
+    return 1;
+  }
+
+  RecordingSink calibrationStallOutput;
+  ligature::Controller calibrationStallController(config,
+                                                   calibrationStallOutput);
+  calibrationStallController.reset(observation(0), true);
+  if (!expect(makeReady(calibrationStallController, 10U),
+              "calibration-stall test reaches ready"))
+    return 1;
+  send(calibrationStallController, "M41 R-1", observation(20, -0.5F));
+  calibrationStallController.tick(
+      observation(200, -0.5F, 0.0F, 0.9F, false, 1.4F));
+  ligature::Observation calibrationStall =
+      observation(450, -0.5F, 0.0F, 0.9F, false, 1.4F);
+  calibrationStall.hallState = 2;
+  calibrationStall.hallTransitions = 9U;
+  calibrationStallController.tick(calibrationStall);
+  if (!calibrationStallOutput.lastContains(
+          "error M41 REASON:CALIBRATION_FAILED "
+          "DETAIL:CURRENT_LIMIT_NO_PROGRESS REQUESTED_RAD:-6.283 "
+          "MOVED_RAD:0.000 ERROR_RAD:-6.283 IQ:0.900 "
+          "REQUESTED_IQ:1.400 HALL:2 TRANSITIONS:9")) {
+    fprintf(stderr, "FAIL: M41 stall diagnostic: %s\n",
+            calibrationStallOutput.lines.back().c_str());
+    return 1;
+  }
+
   RecordingSink calibrationResetOutput;
   ligature::Controller calibrationResetController(config,
                                                    calibrationResetOutput);
