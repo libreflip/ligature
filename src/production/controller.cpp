@@ -1076,14 +1076,14 @@ void Controller::updateTravel(const Observation& observation) {
   if (state_ != State::MovingUntrusted &&
       (position < config_.bottomLimitMm - config_.positionToleranceMm ||
        position > config_.topLimitMm + config_.positionToleranceMm)) {
-    failOperation("MOVE_FAILED", observation);
+    failOperation("MOVE_FAILED", observation, "SOFT_LIMIT");
     return;
   }
   if (reachedDeadline(observation)) {
     if (state_ == State::Calibrating) {
       failOperation("CALIBRATION_FAILED", observation, "TIMEOUT");
     } else {
-      failOperation("MOVE_FAILED", observation);
+      failOperation("MOVE_FAILED", observation, "TIMEOUT");
     }
     return;
   }
@@ -1145,7 +1145,8 @@ void Controller::updateTravel(const Observation& observation) {
       failOperation("CALIBRATION_FAILED", observation,
                     "CURRENT_LIMIT_NO_PROGRESS");
     } else {
-      failOperation("MOVE_FAILED", observation);
+      failOperation("MOVE_FAILED", observation,
+                    "CURRENT_LIMIT_NO_PROGRESS");
     }
   }
 }
@@ -1241,12 +1242,20 @@ void Controller::failOperation(const char* reason,
   const bool trusted = state_ == State::Moving || state_ == State::Calibrating ||
                        state_ == State::TouchingDown || state_ == State::Holding;
   const bool calibration = state_ == State::Calibrating;
+  const bool travel = state_ == State::Moving ||
+                      state_ == State::MovingUntrusted;
   const char token[5] = {activeToken_[0], activeToken_[1], activeToken_[2],
                          activeToken_[3], '\0'};
   const float requestedRadians = calibrationRadians_;
   const float movedRadians =
       observation.shaftAngleRad - calibrationStartAngleRad_;
   const float remainingRadians = requestedRadians - movedRadians;
+  const float axisScale = signedMillimetresPerRadian();
+  const float actualMm = state_ == State::MovingUntrusted
+                             ? (observation.shaftAngleRad -
+                                (drive_.target - targetMm_ / axisScale)) *
+                                   axisScale
+                             : positionMm(observation);
   if (calibration) calibrationRadians_ = 0.0F;
   commandPwmOff();
   enterIdle(trusted && state_ != State::Homing);
@@ -1256,6 +1265,14 @@ void Controller::failOperation(const char* reason,
          token[0] == '\0' ? "OPERATION" : token, reason, detail,
          requestedRadians, movedRadians, remainingRadians,
          observation.qCurrentA, observation.requestedQCurrentA,
+         static_cast<int>(observation.hallState),
+         static_cast<unsigned long>(observation.hallTransitions));
+  } else if (travel && detail != nullptr) {
+    emit("error %s REASON:%s DETAIL:%s TARGET_Z:%.3f ACTUAL_Z:%.3f "
+         "ERROR_MM:%.3f IQ:%.3f REQUESTED_IQ:%.3f HALL:%d TRANSITIONS:%lu",
+         token[0] == '\0' ? "OPERATION" : token, reason, detail, targetMm_,
+         actualMm, targetMm_ - actualMm, observation.qCurrentA,
+         observation.requestedQCurrentA,
          static_cast<int>(observation.hallState),
          static_cast<unsigned long>(observation.hallTransitions));
   } else {

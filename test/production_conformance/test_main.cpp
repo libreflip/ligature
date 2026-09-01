@@ -389,8 +389,25 @@ int main() {
   if (!expect(moveDeadlineController.state() == ligature::State::IdleTrusted,
               "travel deadline failure disarms and preserves trust") ||
       !expect(moveDeadlineOutput.lastContains(
-                  "error G1 REASON:MOVE_FAILED"),
-              "travel deadline emits one terminal failure"))
+                  "error G1 REASON:MOVE_FAILED DETAIL:TIMEOUT "
+                  "TARGET_Z:-10.000 ACTUAL_Z:-2.500 ERROR_MM:-7.500 "
+                  "IQ:0.000 REQUESTED_IQ:0.000 HALL:1 TRANSITIONS:0"),
+              "travel deadline reports the target and observed motion"))
+    return 1;
+
+  RecordingSink moveLimitOutput;
+  ligature::Controller moveLimitController(config, moveLimitOutput);
+  moveLimitController.reset(observation(0), true);
+  if (!expect(makeReady(moveLimitController, 10U),
+              "move-limit test reaches ready"))
+    return 1;
+  send(moveLimitController, "G1 Z-10", observation(20, -0.5F));
+  moveLimitController.tick(observation(21, -99.5F));
+  if (!expect(moveLimitOutput.lastContains(
+                  "error G1 REASON:MOVE_FAILED DETAIL:SOFT_LIMIT "
+                  "TARGET_Z:-10.000 ACTUAL_Z:-101.000 ERROR_MM:91.000 "
+                  "IQ:0.000 REQUESTED_IQ:0.000 HALL:1 TRANSITIONS:0"),
+              "travel limit failure reports the target and observed motion"))
     return 1;
 
   RecordingSink homingDeadlineOutput;
@@ -440,7 +457,12 @@ int main() {
   if (!expect(obstructionController.state() == ligature::State::IdleTrusted,
               "sustained limiting without Hall progress fails travel") ||
       !expect(obstructionOutput.lastContains("error G1 REASON:MOVE_FAILED"),
-              "obstruction emits the travel terminal failure"))
+              "obstruction emits the travel terminal failure") ||
+      !expect(obstructionOutput.lastContains(
+                  "DETAIL:CURRENT_LIMIT_NO_PROGRESS TARGET_Z:-10.000 "
+                  "ACTUAL_Z:-2.000 ERROR_MM:-8.000 IQ:0.200 "
+                  "REQUESTED_IQ:1.500 HALL:1 TRANSITIONS:0"),
+              "obstruction reports the target and observed motion"))
     return 1;
 
   RecordingSink touchdownLimitOutput;
