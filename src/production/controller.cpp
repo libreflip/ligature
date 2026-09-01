@@ -119,6 +119,8 @@ bool Controller::configurationValid() const {
          config_.fastSpeedMmS <= config_.maximumSpeedMmS &&
          positiveFinite(config_.slowSpeedMmS) &&
          config_.slowSpeedMmS <= config_.maximumSpeedMmS &&
+         positiveFinite(config_.calibrationSpeedMmS) &&
+         config_.calibrationSpeedMmS <= config_.maximumSpeedMmS &&
          positiveFinite(config_.homingSpeedMmS) &&
          config_.homingSpeedMmS <= config_.maximumSpeedMmS &&
          positiveFinite(config_.pullOffSpeedMmS) &&
@@ -633,7 +635,8 @@ void Controller::dispatch(const ParsedLine& parsed,
                 calibrationRadians_ * signedMillimetresPerRadian();
     operationStartMm_ = positionMm(observation);
     const float calibrationDuration =
-        fabsf(targetMm_ - operationStartMm_) / config_.slowSpeedMmS +
+        fabsf(targetMm_ - operationStartMm_) /
+            config_.calibrationSpeedMmS +
         config_.startupAllowanceSeconds + config_.settleSeconds;
     if (targetMm_ < config_.bottomLimitMm ||
         targetMm_ > config_.topLimitMm ||
@@ -650,7 +653,7 @@ void Controller::dispatch(const ParsedLine& parsed,
     deadlineMs_ = secondsToDeadline(calibrationDuration, observation);
     drive_ = {DriveMode::Position,
               observation.shaftAngleRad + calibrationRadians_,
-              config_.slowSpeedMmS / config_.millimetresPerRadian,
+              config_.calibrationSpeedMmS / config_.millimetresPerRadian,
               config_.currentLimitA};
     emit("ok M41");
     return;

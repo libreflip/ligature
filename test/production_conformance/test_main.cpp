@@ -38,7 +38,7 @@ ligature::CommissionedConfig validConfig() {
       {0.5F, 0.0002F, 0.0002F, 0.0002F, 0.1F, 100.0F, 0.1F,
        100.0F, 10000.0F, 0.001F, 0.1F, 0.1F, 0.0F, 30.0F, 0.02F,
        10.0F, 100.0F},
-      1, 1.0F, -100.0F, -2.0F, -2.5F, 0.2F, 20.0F, 5.0F, 10.0F, 3.0F,
+      1, 1.0F, -100.0F, -2.0F, -2.5F, 0.2F, 20.0F, 5.0F, 5.0F, 10.0F, 3.0F,
       1.5F, 2.9F, 3.0F, 24.0F, 50.0F, 60.0F, 2000U, 0.1F, 0.05F, 0.2F,
       0.1F, 0.1F, 0.05F, 1.5F, 50.0F,
   };
@@ -771,6 +771,21 @@ int main() {
                   "PHASE:CURRENT_A_SAMPLE DETAIL:CURRENT_RATIO "
                   "PEAK_PHASE_CURRENT_A:1.234"),
               "alignment reports the hardware failure boundary"))
+    return 1;
+
+  RecordingSink calibrationSpeedOutput;
+  ligature::CommissionedConfig calibrationSpeed = validConfig();
+  calibrationSpeed.calibrationSpeedMmS = 20.0F;
+  ligature::Controller calibrationSpeedController(calibrationSpeed,
+                                                   calibrationSpeedOutput);
+  calibrationSpeedController.reset(observation(0), true);
+  if (!expect(makeReady(calibrationSpeedController, 10U),
+              "calibration-speed test reaches ready"))
+    return 1;
+  send(calibrationSpeedController, "M41 R-1", observation(20, -1.0F));
+  if (!expect(calibrationSpeedController.driveRequest().speedLimitRadS ==
+                  20.0F,
+              "M41 uses its dedicated twenty millimetres per second speed"))
     return 1;
 
   RecordingSink calibrationResetOutput;
