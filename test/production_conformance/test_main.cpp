@@ -38,7 +38,7 @@ ligature::CommissionedConfig validConfig() {
       {0.5F, 0.0002F, 0.0002F, 0.0002F, 0.1F, 100.0F, 0.1F,
        100.0F, 10000.0F, 0.001F, 0.1F, 0.1F, 0.0F, 30.0F, 0.02F,
        10.0F, 100.0F},
-      1, 1.0F, -100.0F, -2.0F, 0.2F, 20.0F, 5.0F, 10.0F, 3.0F,
+      1, 1.0F, -100.0F, -2.0F, -2.5F, 0.2F, 20.0F, 5.0F, 10.0F, 3.0F,
       1.5F, 2.9F, 3.0F, 24.0F, 50.0F, 60.0F, 2000U, 0.1F, 0.05F, 0.2F,
       0.1F, 0.1F, 0.05F, 1.5F, 50.0F,
   };
@@ -69,7 +69,7 @@ bool makeReady(ligature::Controller& controller, const uint32_t startMs) {
   controller.tick(observation(startMs + 2U, 1.0F, 0.0F, 0.0F, true));
   controller.tick(observation(startMs + 3U, 1.0F, 0.0F, 0.0F, true));
   controller.tick(observation(startMs + 4U, 1.5F));
-  controller.tick(observation(startMs + 5U, -0.5F));
+  controller.tick(observation(startMs + 5U, -1.0F));
   return controller.state() == ligature::State::Ready;
 }
 
@@ -207,6 +207,7 @@ int main() {
   RecordingSink backoffConfigOutput;
   ligature::CommissionedConfig backoffConfig = validConfig();
   backoffConfig.topLimitMm = -5.0F;
+  backoffConfig.homingPullOffPositionMm = -10.0F;
   backoffConfig.pullOffSpeedMmS = 10.0F;
   ligature::Controller backoffConfigController(backoffConfig,
                                                 backoffConfigOutput);
@@ -226,22 +227,29 @@ int main() {
   if (!expect(backoffConfigController.driveRequest().mode ==
                   ligature::DriveMode::Position,
               "released endstop starts the final pull-off") ||
-      !expect(backoffConfigController.driveRequest().target == -4.0F,
-              "final pull-off targets five millimetres below release") ||
+      !expect(backoffConfigController.driveRequest().target == -9.0F,
+              "final pull-off has its own target below the top limit") ||
       !expect(backoffConfigController.driveRequest().speedLimitRadS == 10.0F,
               "final pull-off uses the configured ten millimetres per second"))
+    return 1;
+  backoffConfigController.tick(observation(5, -9.0F));
+  backoffConfigController.tick(observation(6, -8.791667F));
+  if (!expect(backoffConfigController.state() == ligature::State::Ready,
+              "one Hall sector of hold drift stays below the top limit") ||
+      !expect(backoffConfigOutput.lastContains("done G28 Z:-10.000"),
+              "homing reports the separate pull-off position"))
     return 1;
 
   send(controller, "G28", observation(100, -5.0F));
   controller.tick(observation(110, -4.0F, 0.0F, 0.0F, true));
   controller.tick(observation(111, -4.0F, 0.0F, 0.0F, true));
   controller.tick(observation(120, -3.5F, 0.0F, 0.0F, false));
-  controller.tick(observation(130, -5.5F));
-  controller.tick(observation(200, -5.5F));
+  controller.tick(observation(130, -6.0F));
+  controller.tick(observation(200, -6.0F));
   if (!expect(controller.state() == ligature::State::Ready,
               "homing release defines zero and pulls off") ||
-      !expect(output.lastContains("done G28 Z:-2.000"),
-              "homing reports negative top limit")) return 1;
+      !expect(output.lastContains("done G28 Z:-2.500"),
+              "homing reports its pull-off position")) return 1;
 
   send(controller, "G0 Z0", observation(210, -5.5F));
   if (!expect(output.lastContains("SOFT_LIMIT"),

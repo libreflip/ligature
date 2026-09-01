@@ -111,6 +111,10 @@ bool Controller::configurationValid() const {
          config_.bottomLimitMm < config_.topLimitMm &&
          config_.topLimitMm < 0.0F &&
          positiveFinite(config_.positionToleranceMm) &&
+         isfinite(config_.homingPullOffPositionMm) &&
+         config_.homingPullOffPositionMm > config_.bottomLimitMm &&
+         config_.homingPullOffPositionMm <=
+             config_.topLimitMm - config_.positionToleranceMm &&
          positiveFinite(config_.fastSpeedMmS) &&
          config_.fastSpeedMmS <= config_.maximumSpeedMmS &&
          positiveFinite(config_.slowSpeedMmS) &&
@@ -1031,14 +1035,15 @@ void Controller::updateHoming(const Observation& observation) {
   if (homingPhase_ == HomingPhase::Release && !observation.endstopActive) {
     homeAngleRad_ = observation.shaftAngleRad;
     homingPhase_ = HomingPhase::PullOff;
-    targetMm_ = config_.topLimitMm;
+    targetMm_ = config_.homingPullOffPositionMm;
     const float pullOffSeconds =
-        fminf(fabsf(config_.topLimitMm) / config_.pullOffSpeedMmS +
+        fminf(fabsf(config_.homingPullOffPositionMm) /
+                      config_.pullOffSpeedMmS +
                   config_.startupAllowanceSeconds + config_.settleSeconds,
               config_.maximumOperationSeconds);
     deadlineMs_ = secondsToDeadline(pullOffSeconds, observation);
     drive_ = {DriveMode::Position,
-              homeAngleRad_ + config_.topLimitMm /
+              homeAngleRad_ + config_.homingPullOffPositionMm /
                                   signedMillimetresPerRadian(),
               config_.pullOffSpeedMmS / config_.millimetresPerRadian,
               config_.currentLimitA};
@@ -1046,7 +1051,8 @@ void Controller::updateHoming(const Observation& observation) {
   }
   if (homingPhase_ == HomingPhase::PullOff) {
     const float z = positionMm(observation);
-    if (fabsf(z - config_.topLimitMm) <= config_.positionToleranceMm) {
+    if (fabsf(z - config_.homingPullOffPositionMm) <=
+        config_.positionToleranceMm) {
       commandHold(observation);
       state_ = State::Ready;
       char fields[80];

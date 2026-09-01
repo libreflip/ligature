@@ -47,6 +47,7 @@ constexpr CommissionedConfig kCommissionedConfig = {
     0.795775F,   // millimetresPerRadian magnitude
     -100.0F,     // bottomLimitMm
     -5.0F,       // topLimitMm
+    -10.0F,      // homingPullOffPositionMm
     0.2F,        // positionToleranceMm
     20.0F,       // fastSpeedMmS
     5.0F,        // slowSpeedMmS -- provisional low-speed strategy seam

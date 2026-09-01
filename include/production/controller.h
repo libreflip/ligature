@@ -67,6 +67,7 @@ struct CommissionedConfig {
   float millimetresPerRadian;
   float bottomLimitMm;
   float topLimitMm;
+  float homingPullOffPositionMm;
   float positionToleranceMm;
   float fastSpeedMmS;
   float slowSpeedMmS;
